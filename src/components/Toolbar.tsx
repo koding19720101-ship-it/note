@@ -5,6 +5,7 @@ import {
   Pencil, 
   Type, 
   Eraser, 
+  Link2,
   RotateCcw, 
   RotateCw, 
   ZoomIn, 
@@ -169,6 +170,21 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         >
           <Eraser className="w-4 h-4" />
           <span className="hidden sm:inline">지우개</span>
+        </button>
+
+        {/* Connect Tool */}
+        <button
+          onClick={() => onSelectTool('connect')}
+          id="tool-connect-btn"
+          className={`p-2 sm:p-2.5 rounded-xl font-medium text-xs flex items-center gap-1.5 transition-all ${
+            currentTool === 'connect'
+              ? 'bg-indigo-600 text-white shadow-md shadow-indigo-900/40 ring-2 ring-indigo-400'
+              : 'hover:bg-slate-800 text-slate-300 hover:text-white'
+          }`}
+          title="노트 연결 툴 (클릭하여 노트 간 연관선 연결/취소)"
+        >
+          <Link2 className="w-4 h-4" />
+          <span className="hidden sm:inline">노트 연결</span>
         </button>
 
         <div className="w-px h-5 sm:h-6 bg-slate-700/80 mx-0.5 sm:mx-1 flex-shrink-0" />
@@ -377,6 +393,16 @@ export const Toolbar: React.FC<ToolbarProps> = ({
               </button>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* Sub-toolbar for Connect Tool Guidance */}
+      {currentTool === 'connect' && (
+        <div className="pointer-events-auto bg-slate-900/95 text-slate-100 px-3.5 py-2.5 rounded-2xl shadow-xl border border-indigo-500/60 backdrop-blur-md flex items-center gap-2.5 max-w-full overflow-x-auto custom-scrollbar animate-in fade-in slide-in-from-bottom-2 sm:slide-in-from-top-1 text-xs">
+          <Link2 className="w-4 h-4 text-indigo-400 flex-shrink-0 animate-pulse" />
+          <span className="text-slate-200 font-medium">
+            첫 번째 노트를 클릭한 후, 연결할 두 번째 노트를 클릭하세요. <span className="text-slate-400">(다시 클릭 시 연결 취소)</span>
+          </span>
         </div>
       )}
     </div>

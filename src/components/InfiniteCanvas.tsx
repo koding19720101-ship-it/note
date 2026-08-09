@@ -1,11 +1,13 @@
 import React, { useRef, useState, useEffect, useCallback } from 'react';
-import { CanvasElement, Camera, ToolType, PathElement, TextElement, Point } from '../types';
-import { Trash2, Move, Edit2, GripHorizontal } from 'lucide-react';
+import { CanvasElement, Camera, ToolType, PathElement, TextElement, Point, NoteConnection } from '../types';
+import { Trash2, Move, Edit2, GripHorizontal, Link2, X } from 'lucide-react';
 
 interface InfiniteCanvasProps {
   elements: CanvasElement[];
+  connections?: NoteConnection[];
   camera: Camera;
   currentTool: ToolType;
+  onSelectTool?: (tool: ToolType) => void;
   strokeColor: string;
   strokeWidth: number;
   fontSize: number;
@@ -15,13 +17,17 @@ interface InfiniteCanvasProps {
   eraserSize?: number;
   gridStyle: 'dots' | 'graph' | 'none';
   onUpdateElements: (elements: CanvasElement[]) => void;
+  onToggleConnection?: (fromId: string, toId: string) => void;
+  onDeleteConnection?: (connectionId: string) => void;
   onUpdateCamera: (camera: Camera) => void;
 }
 
 export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   elements,
+  connections = [],
   camera,
   currentTool,
+  onSelectTool,
   strokeColor,
   strokeWidth,
   fontSize,
@@ -31,6 +37,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   eraserSize = 20,
   gridStyle,
   onUpdateElements,
+  onToggleConnection,
+  onDeleteConnection,
   onUpdateCamera,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -48,6 +56,16 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   const [draggedTextId, setDraggedTextId] = useState<string | null>(null);
   const [dragOffset, setDragOffset] = useState<Point>({ x: 0, y: 0 });
   const [eraserCursorPos, setEraserCursorPos] = useState<Point | null>(null);
+
+  // Note connection selection state
+  const [selectedConnectNoteId, setSelectedConnectNoteId] = useState<string | null>(null);
+
+  // Clear connection selection if tool changes away from connect
+  useEffect(() => {
+    if (currentTool !== 'connect') {
+      setSelectedConnectNoteId(null);
+    }
+  }, [currentTool]);
 
   // State to trigger canvas redraw on window/container resize
   const [, setScreenSize] = useState({ width: window.innerWidth, height: window.innerHeight });
@@ -422,9 +440,24 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     setCurrentPath([]);
   };
 
-  // Text element drag start
+  // Text element drag start or click handler
   const handleStartDragText = (e: React.PointerEvent, id: string, textX: number, textY: number) => {
     e.stopPropagation();
+
+    if (currentTool === 'connect') {
+      if (selectedConnectNoteId === null) {
+        setSelectedConnectNoteId(id);
+      } else if (selectedConnectNoteId === id) {
+        // Clicked same note again -> cancel selection
+        setSelectedConnectNoteId(null);
+      } else {
+        // Clicked second note -> toggle connection
+        onToggleConnection?.(selectedConnectNoteId, id);
+        setSelectedConnectNoteId(null);
+      }
+      return;
+    }
+
     if (currentTool === 'eraser') {
       // Erase text box
       onUpdateElements(elements.filter((el) => el.id !== id));
@@ -435,6 +468,22 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       const world = screenToWorld(e.clientX, e.clientY);
       setDraggedTextId(id);
       setDragOffset({ x: world.x - textX, y: world.y - textY });
+    }
+  };
+
+  const handleNoteLinkButtonClick = (e: React.MouseEvent, noteId: string) => {
+    e.stopPropagation();
+    if (currentTool !== 'connect') {
+      onSelectTool?.('connect');
+    }
+
+    if (selectedConnectNoteId === null) {
+      setSelectedConnectNoteId(noteId);
+    } else if (selectedConnectNoteId === noteId) {
+      setSelectedConnectNoteId(null);
+    } else {
+      onToggleConnection?.(selectedConnectNoteId, noteId);
+      setSelectedConnectNoteId(null);
     }
   };
 
@@ -456,6 +505,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   const getCursorClass = () => {
     if (isPanning || isSpacePressed) return 'cursor-grab active:cursor-grabbing';
     if (currentTool === 'move') return 'cursor-default';
+    if (currentTool === 'connect') return 'cursor-pointer';
     if (currentTool === 'pen') return 'cursor-crosshair';
     if (currentTool === 'text') return 'cursor-text';
     if (currentTool === 'eraser') return 'cursor-cell';
@@ -477,7 +527,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       {/* Canvas Layer */}
       <canvas ref={canvasRef} className="absolute inset-0 block w-full h-full touch-none" />
 
-      {/* Interactive HTML Layer for Text Elements */}
+      {/* SVG Layer & Interactive HTML Layer for Text Elements and Note Connections */}
       <div
         className="absolute inset-0 pointer-events-none touch-none"
         style={{
@@ -485,18 +535,118 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
           transformOrigin: '0 0',
         }}
       >
+        {/* Render Connection Lines Layer */}
+        <svg className="absolute overflow-visible top-0 left-0 w-full h-full pointer-events-none z-0">
+          <defs>
+            <linearGradient id="lineGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stopColor="#6366f1" />
+              <stop offset="100%" stopColor="#a855f7" />
+            </linearGradient>
+          </defs>
+          {connections.map((conn) => {
+            const fromEl = elements.find((e) => e.id === conn.fromId && e.type === 'text') as TextElement | undefined;
+            const toEl = elements.find((e) => e.id === conn.toId && e.type === 'text') as TextElement | undefined;
+            if (!fromEl || !toEl) return null;
+
+            const w1 = fromEl.width || 260;
+            const h1 = 110;
+            const w2 = toEl.width || 260;
+            const h2 = 110;
+
+            const x1 = fromEl.x + w1 / 2;
+            const y1 = fromEl.y + h1 / 2;
+            const x2 = toEl.x + w2 / 2;
+            const y2 = toEl.y + h2 / 2;
+
+            const dx = Math.max(40, Math.abs(x2 - x1) * 0.4);
+            const cx1 = x1 < x2 ? x1 + dx : x1 - dx;
+            const cy1 = y1;
+            const cx2 = x1 < x2 ? x2 - dx : x2 + dx;
+            const cy2 = y2;
+
+            const midX = (x1 + x2) / 2;
+            const midY = (y1 + y2) / 2;
+
+            return (
+              <g key={conn.id} className="pointer-events-auto group">
+                {/* Wide invisible stroke for easy hover & click */}
+                <path
+                  d={`M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`}
+                  fill="none"
+                  stroke="transparent"
+                  strokeWidth={24}
+                  className="cursor-pointer"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDeleteConnection?.(conn.id);
+                  }}
+                />
+                {/* Outer Glow */}
+                <path
+                  d={`M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`}
+                  fill="none"
+                  stroke="#a855f7"
+                  strokeWidth={5}
+                  strokeOpacity={0.4}
+                  className="group-hover:stroke-opacity-100 transition-all"
+                />
+                {/* Curved Line */}
+                <path
+                  d={`M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`}
+                  fill="none"
+                  stroke="url(#lineGrad)"
+                  strokeWidth={3}
+                  strokeDasharray="8 4"
+                  className="animate-[dash_20s_linear_infinite]"
+                />
+                {/* Interactive Connection Badge */}
+                <foreignObject
+                  x={midX - 42}
+                  y={midY - 14}
+                  width={84}
+                  height={28}
+                  className="overflow-visible"
+                >
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteConnection?.(conn.id);
+                    }}
+                    className="w-full h-full px-2 py-1 bg-slate-900/90 hover:bg-rose-600 text-indigo-200 hover:text-white rounded-full text-[10px] font-bold shadow-lg border border-indigo-500/60 hover:border-rose-400 flex items-center justify-center gap-1 transition-all group-hover:scale-105 active:scale-95"
+                    title="연결 해제 (클릭 시 연결 취소)"
+                  >
+                    <Link2 className="w-3 h-3 flex-shrink-0 text-indigo-400 group-hover:text-white" />
+                    <span>연관노트</span>
+                    <X className="w-3 h-3 text-rose-300 group-hover:text-white flex-shrink-0" />
+                  </button>
+                </foreignObject>
+              </g>
+            );
+          })}
+        </svg>
+
         {elements.map((el) => {
           if (el.type !== 'text') return null;
 
           const isEditing = editingTextId === el.id;
+          const isSelectedForConnect = selectedConnectNoteId === el.id;
+          const hasConnection = connections.some((c) => c.fromId === el.id || c.toId === el.id);
 
           return (
             <div
               key={el.id}
               id={`text-element-${el.id}`}
-              className={`absolute pointer-events-auto group rounded-xl p-3 shadow-md border transition-shadow touch-none ${
-                currentTool === 'move' ? 'cursor-move hover:shadow-xl hover:border-indigo-400' : ''
-              } ${currentTool === 'eraser' ? 'hover:ring-2 hover:ring-rose-500 cursor-pointer' : ''}`}
+              className={`absolute pointer-events-auto group rounded-xl p-3 shadow-md border transition-all touch-none z-10 ${
+                isSelectedForConnect
+                  ? 'ring-4 ring-indigo-500 border-indigo-500 shadow-xl shadow-indigo-500/20 scale-[1.02]'
+                  : currentTool === 'connect'
+                  ? 'hover:ring-2 hover:ring-indigo-400 hover:border-indigo-400 cursor-pointer'
+                  : currentTool === 'move'
+                  ? 'cursor-move hover:shadow-xl hover:border-indigo-400'
+                  : currentTool === 'eraser'
+                  ? 'hover:ring-2 hover:ring-rose-500 cursor-pointer'
+                  : ''
+              }`}
               style={{
                 left: `${el.x}px`,
                 top: `${el.y}px`,
@@ -512,8 +662,27 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                 <div className="flex items-center gap-1 text-[11px] font-semibold tracking-wider uppercase opacity-75">
                   <GripHorizontal className="w-3.5 h-3.5" />
                   <span>기획 메모</span>
+                  {hasConnection && (
+                    <span className="ml-1 px-1.5 py-0.2 bg-indigo-600 text-white rounded-full text-[9px] font-bold lowercase">
+                      연결됨
+                    </span>
+                  )}
                 </div>
                 <div className="flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                  <button
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onTouchStart={(e) => e.stopPropagation()}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={(e) => handleNoteLinkButtonClick(e, el.id)}
+                    className={`p-1.5 sm:p-1 rounded-lg touch-manipulation transition-colors ${
+                      isSelectedForConnect
+                        ? 'bg-indigo-600 text-white'
+                        : 'hover:bg-black/10 active:bg-black/20 text-slate-700'
+                    }`}
+                    title={isSelectedForConnect ? '선택 취소' : '다른 노트와 연결'}
+                  >
+                    <Link2 className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
+                  </button>
                   <button
                     onPointerDown={(e) => e.stopPropagation()}
                     onTouchStart={(e) => e.stopPropagation()}
@@ -542,6 +711,14 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                   </button>
                 </div>
               </div>
+
+              {/* Selection banner when active in connection mode */}
+              {isSelectedForConnect && (
+                <div className="mb-2 px-2 py-1 bg-indigo-600 text-white rounded-md text-[10px] font-bold flex items-center justify-between shadow">
+                  <span>🔗 연결할 대상 노트를 클릭하세요</span>
+                  <span className="text-[9px] opacity-80 underline cursor-pointer">다시 누르면 취소</span>
+                </div>
+              )}
 
               {/* Textarea or Formatted Content */}
               {isEditing ? (

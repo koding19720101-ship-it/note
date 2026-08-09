@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Project, CanvasElement, Camera, ToolType } from './types';
+import { Project, CanvasElement, Camera, ToolType, NoteConnection } from './types';
 import { Sidebar } from './components/Sidebar';
 import { Toolbar } from './components/Toolbar';
 import { InfiniteCanvas } from './components/InfiniteCanvas';
@@ -189,9 +189,73 @@ export default function App() {
     setHistory((prev) => [...prev, activeProject.elements]);
     setRedoStack([]); // Clear redo stack on new action
 
+    // Clean up stale connections if elements were deleted
+    const validElementIds = new Set(newElements.map((e) => e.id));
+    const currentConnections = activeProject.connections || [];
+    const validConnections = currentConnections.filter(
+      (c) => validElementIds.has(c.fromId) && validElementIds.has(c.toId)
+    );
+
     const updatedProject: Project = {
       ...activeProject,
       elements: newElements,
+      connections: validConnections,
+      updatedAt: Date.now(),
+    };
+
+    setProjects((prev) =>
+      prev.map((p) => (p.id === updatedProject.id ? updatedProject : p))
+    );
+
+    saveActiveProject(updatedProject);
+  };
+
+  // Toggle note connection (Add if not exists, Remove if exists)
+  const handleToggleConnection = (fromId: string, toId: string) => {
+    if (!activeProject || fromId === toId) return;
+
+    const currentConnections = activeProject.connections || [];
+    const existingIndex = currentConnections.findIndex(
+      (c) => (c.fromId === fromId && c.toId === toId) || (c.fromId === toId && c.toId === fromId)
+    );
+
+    let nextConnections: NoteConnection[];
+    if (existingIndex >= 0) {
+      // Exists -> Remove (취소)
+      nextConnections = currentConnections.filter((_, idx) => idx !== existingIndex);
+    } else {
+      // Add new connection
+      const newConn: NoteConnection = {
+        id: 'conn_' + Math.random().toString(36).substring(2, 9),
+        fromId,
+        toId,
+      };
+      nextConnections = [...currentConnections, newConn];
+    }
+
+    const updatedProject: Project = {
+      ...activeProject,
+      connections: nextConnections,
+      updatedAt: Date.now(),
+    };
+
+    setProjects((prev) =>
+      prev.map((p) => (p.id === updatedProject.id ? updatedProject : p))
+    );
+
+    saveActiveProject(updatedProject);
+  };
+
+  // Delete a connection by ID
+  const handleDeleteConnection = (connectionId: string) => {
+    if (!activeProject) return;
+
+    const currentConnections = activeProject.connections || [];
+    const nextConnections = currentConnections.filter((c) => c.id !== connectionId);
+
+    const updatedProject: Project = {
+      ...activeProject,
+      connections: nextConnections,
       updatedAt: Date.now(),
     };
 
@@ -533,8 +597,10 @@ export default function App() {
       {/* Main Interactive Infinite Canvas */}
       <InfiniteCanvas
         elements={activeProject.elements}
+        connections={activeProject.connections || []}
         camera={activeProject.camera}
         currentTool={currentTool}
+        onSelectTool={setCurrentTool}
         strokeColor={strokeColor}
         strokeWidth={strokeWidth}
         fontSize={fontSize}
@@ -544,6 +610,8 @@ export default function App() {
         eraserSize={eraserSize}
         gridStyle={gridStyle}
         onUpdateElements={handleUpdateElements}
+        onToggleConnection={handleToggleConnection}
+        onDeleteConnection={handleDeleteConnection}
         onUpdateCamera={handleUpdateCamera}
       />
 

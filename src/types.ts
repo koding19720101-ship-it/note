@@ -1,4 +1,4 @@
-export type ToolType = 'move' | 'pen' | 'text' | 'eraser';
+export type ToolType = 'move' | 'pen' | 'text' | 'eraser' | 'connect';
 
 export interface Point {
   x: number;
@@ -26,6 +26,14 @@ export interface TextElement {
   height?: number;
 }
 
+export interface NoteConnection {
+  id: string;
+  fromId: string;
+  toId: string;
+  color?: string;
+  label?: string;
+}
+
 export type CanvasElement = PathElement | TextElement;
 
 export interface Camera {
@@ -39,6 +47,7 @@ export interface Project {
   userId?: string;
   title: string;
   elements: CanvasElement[];
+  connections?: NoteConnection[];
   camera: Camera;
   createdAt: number;
   updatedAt: number;

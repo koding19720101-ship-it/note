@@ -98,6 +98,27 @@ export const exportProjectToText = (project: Project): boolean => {
       }
     }
 
+    // 3. 노트 간 연관 관계 (Connections)
+    const connections = project.connections || [];
+    content += `--------------------------------------------------\n`;
+    content += `🔗 3. 노트 간 연관 관계 연결 (총 ${connections.length}개)\n`;
+    content += `--------------------------------------------------\n\n`;
+
+    if (connections.length === 0) {
+      content += `(연결된 연관 노트가 없습니다.)\n\n`;
+    } else {
+      connections.forEach((conn, index) => {
+        const fromNote = textElements.find((e) => e.id === conn.fromId) as any;
+        const toNote = textElements.find((e) => e.id === conn.toId) as any;
+        const fromTitle = fromNote ? (fromNote.text || '').split('\n')[0].substring(0, 30) : '알 수 없는 노트';
+        const toTitle = toNote ? (toNote.text || '').split('\n')[0].substring(0, 30) : '알 수 없는 노트';
+
+        content += `[연관 관계 #${index + 1}]\n`;
+        content += `- 출발 노트: "${fromTitle}"\n`;
+        content += `- 연결 노트: "${toTitle}"\n\n`;
+      });
+    }
+
     content += `==================================================\n`;
     content += `Generated from Infinite Game Canvas Design Board\n`;
     content += `AI Models (Gemini/Claude/GPT) can parse the text & SVG path data above.\n`;
