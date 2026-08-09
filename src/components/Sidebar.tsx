@@ -84,32 +84,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
   };
 
-  const handleGoogleLogin = async () => {
+  const [authError, setAuthError] = useState<{
+    code: string;
+    message: string;
+    host: string;
+  } | null>(null);
+
+  const handleGoogleLogin = async (useRedirect = false) => {
     try {
       setIsLoggingIn(true);
-      await signInWithGoogle();
+      setAuthError(null);
+      await signInWithGoogle(useRedirect);
     } catch (err: any) {
       console.error('Google Sign In Error:', err);
       const currentHost = window.location.hostname;
-
-      if (err?.code === 'auth/unauthorized-domain') {
-        alert(
-          `⚠️ [Firebase 승인 도메인 오류]\n\n` +
-          `현재 도메인(${currentHost})이 Firebase 승인 목록에 없습니다.\n\n` +
-          `👉 해결 방법 (1분 소요):\n` +
-          `1. Firebase 콘솔 (console.firebase.google.com) 로그인\n` +
-          `2. 해당 프로젝트 선택 -> [Authentication] 메뉴 이동\n` +
-          `3. [설정(Settings)] -> [승인된 도메인(Authorized domains)] 클릭\n` +
-          `4. [도메인 추가] 버튼을 누르고 '${currentHost}' 입력 후 저장\n\n` +
-          `설정 저장 후 즉시 Vercel에서 구글 로그인이 정상 동작합니다!`
-        );
-      } else if (err?.code === 'auth/popup-blocked') {
-        alert('웹 브라우저에서 팝업이 차단되었습니다. 팝업 차단을 해제하시거나 다시 클릭해주세요.');
-      } else if (err?.code === 'auth/operation-not-allowed') {
-        alert('Firebase 콘솔 -> Authentication -> Sign-in method에서 Google 로그인이 활성화되어 있는지 확인해 주세요.');
-      } else {
-        alert(`구글 로그인 중 오류가 발생했습니다 (${err?.code || '알 수 없는 오류'}): ${err?.message || ''}`);
-      }
+      setAuthError({
+        code: err?.code || 'unknown',
+        message: err?.message || '알 수 없는 오류가 발생했습니다.',
+        host: currentHost,
+      });
     } finally {
       setIsLoggingIn(false);
     }
@@ -346,25 +339,142 @@ export const Sidebar: React.FC<SidebarProps> = ({
         ) : (
           <div className="space-y-2">
             <button
-              onClick={handleGoogleLogin}
+              onClick={() => handleGoogleLogin(false)}
               disabled={isLoggingIn}
               id="google-login-btn"
-              className="w-full py-2 px-3 bg-slate-800 hover:bg-slate-700 border border-slate-700/80 text-slate-100 text-xs font-semibold rounded-xl flex items-center justify-center gap-2 transition-all active:scale-[0.98] disabled:opacity-50"
+              className="w-full py-2 px-3 bg-indigo-600 hover:bg-indigo-500 border border-indigo-500 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 transition-all active:scale-[0.98] disabled:opacity-50 shadow-md shadow-indigo-950/50"
             >
-              <svg className="w-4 h-4 flex-shrink-0" viewBox="0 0 24 24">
+              <svg className="w-4 h-4 flex-shrink-0 bg-white rounded-full p-0.5" viewBox="0 0 24 24">
                 <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
                 <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
                 <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"/>
                 <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"/>
               </svg>
-              <span>{isLoggingIn ? '로그인 중...' : '구글 계정으로 로그인'}</span>
+              <span>{isLoggingIn ? '로그인 처리 중...' : '구글 계정으로 로그인'}</span>
             </button>
+
+            <button
+              onClick={() => handleGoogleLogin(true)}
+              disabled={isLoggingIn}
+              className="w-full py-1.5 px-3 bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] rounded-lg border border-slate-700/60 transition-all flex items-center justify-center gap-1.5"
+              title="팝업이 안 뜨거나 차단될 때 사용하세요"
+            >
+              <span>리다이렉트(페이지 이동) 로그인</span>
+            </button>
+
             <p className="text-[10px] text-slate-400 text-center leading-normal">
               구글 로그인 시 모든 기획 노트가 클라우드에 자동 저장되어 다른 기기에서도 확인 가능합니다.
             </p>
           </div>
         )}
       </div>
+
+      {/* Auth Error Help Modal */}
+      {authError && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 text-slate-100 rounded-2xl max-w-md w-full p-5 shadow-2xl animate-in fade-in zoom-in-95">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3 mb-3">
+              <h3 className="text-sm font-bold text-rose-400 flex items-center gap-2">
+                ⚠️ 구글 로그인 오류 안내
+              </h3>
+              <button
+                onClick={() => setAuthError(null)}
+                className="p-1 text-slate-400 hover:text-slate-200 rounded-lg hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {authError.code === 'auth/unauthorized-domain' ? (
+              <div className="space-y-3 text-xs text-slate-300">
+                <p className="font-semibold text-amber-300">
+                  현재 접속한 도메인이 Firebase 승인 도메인 목록에 등록되지 않았습니다.
+                </p>
+                <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800 space-y-1.5">
+                  <span className="text-[11px] text-slate-400 block font-medium">등록할 도메인 주소:</span>
+                  <div className="flex items-center justify-between bg-slate-900 px-2.5 py-1.5 rounded border border-slate-700 text-indigo-300 font-mono text-xs select-all">
+                    <span>{authError.host}</span>
+                    <button
+                      onClick={() => {
+                        navigator.clipboard.writeText(authError.host);
+                        alert(`'${authError.host}' 주소가 복사되었습니다!`);
+                      }}
+                      className="text-[10px] bg-indigo-600 hover:bg-indigo-500 text-white px-2 py-0.5 rounded ml-2 flex-shrink-0"
+                    >
+                      복사
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1 text-[11px] text-slate-400 leading-relaxed bg-slate-800/50 p-2.5 rounded-xl">
+                  <p className="font-bold text-slate-200">🛠️ Firebase 콘솔 해결 방법 (1분 소요):</p>
+                  <ol className="list-decimal list-inside space-y-1">
+                    <li><a href="https://console.firebase.google.com" target="_blank" rel="noreferrer" className="text-indigo-400 underline">Firebase 콘솔</a> 이동</li>
+                    <li>해당 프로젝트 선택 &gt; <b>Authentication</b> 메뉴</li>
+                    <li><b>Settings(설정)</b> &gt; <b>Authorized domains(승인된 도메인)</b></li>
+                    <li>위에서 복사한 <code className="text-amber-300">{authError.host}</code> 추가 후 저장</li>
+                  </ol>
+                </div>
+              </div>
+            ) : authError.code?.includes('403') || authError.message?.includes('403') || authError.message?.includes('blocked') ? (
+              <div className="space-y-3 text-xs text-slate-300">
+                <p className="font-semibold text-amber-300">
+                  Google API 또는 Firebase 403 권한 차단 오류가 발생했습니다.
+                </p>
+                <p className="bg-slate-950 p-2.5 rounded-xl border border-slate-800 text-slate-300 font-mono text-[11px]">
+                  {authError.message}
+                </p>
+                <div className="space-y-1.5 text-[11px] text-slate-400 leading-relaxed bg-slate-800/50 p-2.5 rounded-xl">
+                  <p className="font-bold text-slate-200">🛠️ 403 오류 해결 가이드:</p>
+                  <ul className="list-disc list-inside space-y-1">
+                    <li><b>GCP API 키 리퍼러 제한:</b> Google Cloud 콘솔 &gt; 사용자 인증 정보에서 API 키 제한에 현재 도메인(<code className="text-amber-300">{authError.host}</code>)이 추가되어 있는지 확인하세요.</li>
+                    <li><b>Identity Toolkit API:</b> Google Cloud 콘솔에서 Identity Toolkit API가 활성화되어 있는지 확인하세요.</li>
+                    <li><b>리다이렉트 로그인 사용:</b> 아래 버튼을 눌러 리다이렉트 방식으로 다시 시도해 보세요.</li>
+                  </ul>
+                </div>
+                <div className="flex gap-2 pt-1">
+                  <button
+                    onClick={() => {
+                      setAuthError(null);
+                      handleGoogleLogin(true);
+                    }}
+                    className="flex-1 py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-xl text-xs shadow-md"
+                  >
+                    리다이렉트 방식으로 로그인 시도
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3 text-xs text-slate-300">
+                <p>오류 코드: <code className="text-rose-300 font-mono">{authError.code}</code></p>
+                <p className="bg-slate-950 p-2.5 rounded-xl border border-slate-800 text-slate-300">
+                  {authError.message}
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => {
+                      setAuthError(null);
+                      handleGoogleLogin(true);
+                    }}
+                    className="flex-1 py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-xl text-xs"
+                  >
+                    리다이렉트 로그인 재시도
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="mt-4 pt-3 border-t border-slate-800 flex justify-end">
+              <button
+                onClick={() => setAuthError(null)}
+                className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium text-xs rounded-xl"
+              >
+                닫기
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </aside>
   </>
   );

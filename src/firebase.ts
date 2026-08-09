@@ -49,16 +49,29 @@ export const db = getFirestore(
   firebaseConfig.firestoreDatabaseId || undefined
 );
 
-export const signInWithGoogle = async () => {
+export const signInWithGoogle = async (useRedirectMode = false) => {
+  if (useRedirectMode) {
+    await signInWithRedirect(auth, googleProvider);
+    return null;
+  }
   try {
     const result = await signInWithPopup(auth, googleProvider);
     return result.user;
   } catch (error: any) {
     console.error("Google sign in popup error:", error);
-    if (error?.code === 'auth/popup-blocked') {
-      // Fallback to redirect mode if popup is blocked
-      await signInWithRedirect(auth, googleProvider);
-      return null;
+    // If popup is blocked or closed unexpectedly in iframe/mobile, attempt redirect fallback
+    if (
+      error?.code === 'auth/popup-blocked' || 
+      error?.code === 'auth/popup-closed-by-user' ||
+      error?.code === 'auth/cancelled-popup-request'
+    ) {
+      try {
+        console.log("Attempting signInWithRedirect fallback...");
+        await signInWithRedirect(auth, googleProvider);
+        return null;
+      } catch (redirectError) {
+        throw redirectError;
+      }
     }
     throw error;
   }
