@@ -218,6 +218,10 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
 
   // Handle Pointer Down
   const handlePointerDown = (e: React.PointerEvent) => {
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {}
+
     // If middle click or space key or Move tool selected
     if (e.button === 1 || isSpacePressed || currentTool === 'move') {
       setIsPanning(true);
@@ -308,7 +312,15 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   };
 
   // Handle Pointer Up
-  const handlePointerUp = () => {
+  const handlePointerUp = (e?: React.PointerEvent) => {
+    if (e) {
+      try {
+        if ((e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId)) {
+          (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+        }
+      } catch {}
+    }
+
     if (isPanning) {
       setIsPanning(false);
     }
@@ -333,7 +345,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   };
 
   // Text element drag start
-  const handleStartDragText = (e: React.MouseEvent, id: string, textX: number, textY: number) => {
+  const handleStartDragText = (e: React.PointerEvent, id: string, textX: number, textY: number) => {
     e.stopPropagation();
     if (currentTool === 'eraser') {
       // Erase text box
@@ -376,19 +388,20 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     <div
       ref={containerRef}
       id="canvas-viewport"
-      className={`relative w-full h-screen overflow-hidden bg-white select-none ${getCursorClass()}`}
+      className={`relative w-full h-screen overflow-hidden bg-white select-none touch-none ${getCursorClass()}`}
       onWheel={handleWheel}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerUp}
       onPointerLeave={handlePointerUp}
     >
       {/* Canvas Layer */}
-      <canvas ref={canvasRef} className="absolute inset-0 block w-full h-full" />
+      <canvas ref={canvasRef} className="absolute inset-0 block w-full h-full touch-none" />
 
       {/* Interactive HTML Layer for Text Elements */}
       <div
-        className="absolute inset-0 pointer-events-none"
+        className="absolute inset-0 pointer-events-none touch-none"
         style={{
           transform: `translate(${camera.x}px, ${camera.y}px) scale(${camera.zoom})`,
           transformOrigin: '0 0',
@@ -403,7 +416,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             <div
               key={el.id}
               id={`text-element-${el.id}`}
-              className={`absolute pointer-events-auto group rounded-xl p-3 shadow-md border transition-shadow ${
+              className={`absolute pointer-events-auto group rounded-xl p-3 shadow-md border transition-shadow touch-none ${
                 currentTool === 'move' ? 'cursor-move hover:shadow-xl hover:border-indigo-400' : ''
               } ${currentTool === 'eraser' ? 'hover:ring-2 hover:ring-rose-500 cursor-pointer' : ''}`}
               style={{
@@ -414,8 +427,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                 borderColor: el.bgColor === '#ffffff' ? '#e2e8f0' : 'rgba(0,0,0,0.08)',
                 color: el.color || '#1e293b',
               }}
-              onPointerDown={(e) => e.stopPropagation()}
-              onMouseDown={(e) => handleStartDragText(e, el.id, el.x, el.y)}
+              onPointerDown={(e) => handleStartDragText(e, el.id, el.x, el.y)}
             >
               {/* Header Bar for Sticky Box */}
               <div className="flex items-center justify-between gap-2 pb-1.5 mb-1 border-b border-black/10 text-slate-600">

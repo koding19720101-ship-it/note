@@ -4,7 +4,7 @@ import { Sidebar } from './components/Sidebar';
 import { Toolbar } from './components/Toolbar';
 import { InfiniteCanvas } from './components/InfiniteCanvas';
 import { MCPModal } from './components/MCPModal';
-import { auth, onAuthStateChanged, User } from './firebase';
+import { auth, onAuthStateChanged, checkRedirectResult, User } from './firebase';
 import { 
   createNewProject, 
   getLocalProjects, 
@@ -51,6 +51,7 @@ export default function App() {
 
   // Listen to Auth State
   useEffect(() => {
+    checkRedirectResult();
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
       setUser(currentUser);
       if (currentUser) {

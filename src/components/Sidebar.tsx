@@ -88,9 +88,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
     try {
       setIsLoggingIn(true);
       await signInWithGoogle();
-    } catch (err) {
-      console.error(err);
-      alert('구글 로그인 중 오류가 발생했습니다.');
+    } catch (err: any) {
+      console.error('Google Sign In Error:', err);
+      const currentHost = window.location.hostname;
+
+      if (err?.code === 'auth/unauthorized-domain') {
+        alert(
+          `⚠️ [Firebase 승인 도메인 오류]\n\n` +
+          `현재 도메인(${currentHost})이 Firebase 승인 목록에 없습니다.\n\n` +
+          `👉 해결 방법 (1분 소요):\n` +
+          `1. Firebase 콘솔 (console.firebase.google.com) 로그인\n` +
+          `2. 해당 프로젝트 선택 -> [Authentication] 메뉴 이동\n` +
+          `3. [설정(Settings)] -> [승인된 도메인(Authorized domains)] 클릭\n` +
+          `4. [도메인 추가] 버튼을 누르고 '${currentHost}' 입력 후 저장\n\n` +
+          `설정 저장 후 즉시 Vercel에서 구글 로그인이 정상 동작합니다!`
+        );
+      } else if (err?.code === 'auth/popup-blocked') {
+        alert('웹 브라우저에서 팝업이 차단되었습니다. 팝업 차단을 해제하시거나 다시 클릭해주세요.');
+      } else if (err?.code === 'auth/operation-not-allowed') {
+        alert('Firebase 콘솔 -> Authentication -> Sign-in method에서 Google 로그인이 활성화되어 있는지 확인해 주세요.');
+      } else {
+        alert(`구글 로그인 중 오류가 발생했습니다 (${err?.code || '알 수 없는 오류'}): ${err?.message || ''}`);
+      }
     } finally {
       setIsLoggingIn(false);
     }
