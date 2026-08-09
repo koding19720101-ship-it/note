@@ -13,9 +13,9 @@ import {
   saveProjectToCloud, 
   deleteProjectFromCloud 
 } from './utils/storage';
-import { exportProjectToPDF } from './utils/pdfExport';
+import { exportProjectToText } from './utils/textExport';
 import { captureCanvasSnapshot } from './utils/canvasExport';
-import { Edit3, FolderKanban, Server, FileText, Image, Loader2 } from 'lucide-react';
+import { Edit3, FolderKanban, Server, FileText, Image, FileCode } from 'lucide-react';
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -28,7 +28,6 @@ export default function App() {
 
   // Modals state
   const [isMCPModalOpen, setIsMCPModalOpen] = useState(false);
-  const [isExportingPDF, setIsExportingPDF] = useState(false);
 
   // Canvas State
   const [currentTool, setCurrentTool] = useState<ToolType>('pen');
@@ -331,19 +330,11 @@ export default function App() {
   };
 
   // Export Handlers
-  const handleExportPDF = async () => {
+  const handleExportText = () => {
     if (!activeProject) return;
-    setIsExportingPDF(true);
-    try {
-      const success = await exportProjectToPDF(activeProject, activeProject.camera);
-      if (!success) {
-        alert('PDF 다운로드 중 오류가 발생했습니다.');
-      }
-    } catch (err) {
-      console.error(err);
-      alert('PDF 다운로드 중 오류가 발생했습니다.');
-    } finally {
-      setIsExportingPDF(false);
+    const success = exportProjectToText(activeProject);
+    if (!success) {
+      alert('텍스트 파일 다운로드 중 오류가 발생했습니다.');
     }
   };
 
@@ -450,7 +441,7 @@ export default function App() {
         )}
       </div>
 
-      {/* Top Right Quick Action Header (MCP Server & PDF Export) */}
+      {/* Top Right Quick Action Header (MCP Server & Text Export) */}
       <div
         id="top-right-header-actions"
         className="fixed top-3 sm:top-4 right-3 sm:right-4 z-20 flex items-center gap-1.5 sm:gap-2"
@@ -460,26 +451,21 @@ export default function App() {
           onClick={() => setIsMCPModalOpen(true)}
           id="mcp-server-btn"
           className="px-2.5 py-1.5 sm:px-3 sm:py-2 bg-slate-900/95 hover:bg-slate-800 text-cyan-300 hover:text-cyan-200 font-semibold text-xs rounded-xl shadow-lg border border-cyan-800/60 backdrop-blur-md flex items-center gap-1.5 transition-all group"
-          title="Model Context Protocol (MCP) 서버 연동 설정"
+          title="Model Context Protocol (MCP) 서버 연동 설정 및 노드 확인"
         >
           <Server className="w-4 h-4 text-cyan-400 group-hover:scale-110 transition-transform" />
           <span className="hidden md:inline">MCP 서버 연동</span>
         </button>
 
-        {/* PDF Download Button */}
+        {/* Text File Download Button */}
         <button
-          onClick={handleExportPDF}
-          disabled={isExportingPDF}
-          id="export-pdf-btn"
-          className="px-2.5 py-1.5 sm:px-3 sm:py-2 bg-gradient-to-r from-indigo-600 to-indigo-500 hover:from-indigo-500 hover:to-indigo-400 text-white font-semibold text-xs rounded-xl shadow-lg shadow-indigo-900/30 backdrop-blur-md flex items-center gap-1.5 transition-all disabled:opacity-50"
-          title="기획 문서 및 캔버스 스냅샷을 PDF로 다운로드"
+          onClick={handleExportText}
+          id="export-text-btn"
+          className="px-2.5 py-1.5 sm:px-3 sm:py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-semibold text-xs rounded-xl shadow-lg shadow-emerald-900/30 backdrop-blur-md flex items-center gap-1.5 transition-all"
+          title="기획 노트와 아이디어를 텍스트 파일(.txt)로 다운로드"
         >
-          {isExportingPDF ? (
-            <Loader2 className="w-4 h-4 animate-spin text-white" />
-          ) : (
-            <FileText className="w-4 h-4 text-indigo-100" />
-          )}
-          <span>PDF 다운로드</span>
+          <FileText className="w-4 h-4 text-emerald-100" />
+          <span>텍스트 다운로드 (.txt)</span>
         </button>
 
         {/* PNG Export Button */}
@@ -557,6 +543,7 @@ export default function App() {
         isOpen={isMCPModalOpen}
         onClose={() => setIsMCPModalOpen(false)}
         projectTitle={activeProject.title}
+        textNotes={activeProject.elements.filter((e) => e.type === 'text').map((e) => e.text || '')}
         onInjectTestCard={handleAddTextToCanvas}
       />
     </div>

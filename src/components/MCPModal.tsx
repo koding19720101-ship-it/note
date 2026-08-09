@@ -5,6 +5,7 @@ interface MCPModalProps {
   isOpen: boolean;
   onClose: () => void;
   projectTitle: string;
+  textNotes?: string[];
   onInjectTestCard: (text: string) => void;
 }
 
@@ -12,6 +13,7 @@ export const MCPModal: React.FC<MCPModalProps> = ({
   isOpen,
   onClose,
   projectTitle,
+  textNotes = [],
   onInjectTestCard,
 }) => {
   const [copiedField, setCopiedField] = useState<string | null>(null);
@@ -189,6 +191,33 @@ print("MCP Call Result:", res.json())`;
               rows={6}
               className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 font-mono text-[11px] text-slate-300 focus:outline-none resize-none select-all"
             />
+          </div>
+
+          {/* Current Canvas Notes List */}
+          <div className="space-y-2">
+            <h3 className="font-semibold text-slate-200 flex items-center justify-between text-xs">
+              <span className="flex items-center gap-1.5">
+                <BookOpen className="w-4 h-4 text-cyan-400" />
+                현재 캔버스 기획 노트 ({textNotes.length}개)
+              </span>
+              <span className="text-[10px] text-slate-400 font-normal">
+                MCP <code className="text-cyan-300">get_canvas_texts</code> 로 외부 연동 가능
+              </span>
+            </h3>
+            <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 max-h-36 overflow-y-auto custom-scrollbar space-y-1.5">
+              {textNotes.length === 0 ? (
+                <p className="text-slate-500 italic text-[11px] text-center py-2">
+                  캔버스에 등록된 텍스트 노트가 없습니다.
+                </p>
+              ) : (
+                textNotes.map((note, idx) => (
+                  <div key={idx} className="bg-slate-900 border border-slate-800 p-2 rounded-lg text-[11px] text-slate-200 flex items-start gap-2">
+                    <span className="text-cyan-400 font-mono shrink-0 font-bold">#{idx + 1}</span>
+                    <span className="break-all">{note}</span>
+                  </div>
+                ))
+              )}
+            </div>
           </div>
 
           {/* Test MCP Tools Interactive Section */}
