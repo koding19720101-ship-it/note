@@ -1,0 +1,37 @@
+{
+  "entities": {
+    "Project": {
+      "path": "projects/{projectId}",
+      "fields": {
+        "id": {
+          "type": "string",
+          "description": "Unique identifier for the project"
+        },
+        "userId": {
+          "type": "string",
+          "description": "User ID who owns this project"
+        },
+        "title": {
+          "type": "string",
+          "description": "Title of the game planning note"
+        },
+        "updatedAt": {
+          "type": "timestamp",
+          "description": "Last updated timestamp"
+        },
+        "createdAt": {
+          "type": "timestamp",
+          "description": "Creation timestamp"
+        },
+        "elements": {
+          "type": "array",
+          "description": "List of canvas elements (text, paths, shapes)"
+        },
+        "camera": {
+          "type": "map",
+          "description": "Canvas pan and zoom state"
+        }
+      }
+    }
+  }
+}
