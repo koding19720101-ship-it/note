@@ -31,6 +31,11 @@ interface ToolbarProps {
   onChangeTextColor: (color: string) => void;
   textBgColor: string;
   onChangeTextBgColor: (color: string) => void;
+  // Eraser options
+  eraserMode: 'stroke' | 'partial';
+  onChangeEraserMode: (mode: 'stroke' | 'partial') => void;
+  eraserSize: number;
+  onChangeEraserSize: (size: number) => void;
   // History & Camera
   canUndo: boolean;
   canRedo: boolean;
@@ -86,6 +91,10 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   onChangeTextColor,
   textBgColor,
   onChangeTextBgColor,
+  eraserMode,
+  onChangeEraserMode,
+  eraserSize,
+  onChangeEraserSize,
   canUndo,
   canRedo,
   onUndo,
@@ -316,6 +325,56 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 style={{ backgroundColor: bg.value }}
                 title={bg.label}
               />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Sub-toolbar for Eraser Options */}
+      {currentTool === 'eraser' && (
+        <div className="pointer-events-auto bg-slate-900/95 text-slate-100 px-3 py-2 rounded-2xl shadow-xl border border-slate-700/80 backdrop-blur-md flex items-center gap-2.5 sm:gap-3 max-w-full overflow-x-auto custom-scrollbar animate-in fade-in slide-in-from-bottom-2 sm:slide-in-from-top-1">
+          <div className="flex items-center gap-1.5 flex-shrink-0">
+            <span className="text-[11px] font-medium text-slate-400">모드:</span>
+            <button
+              onClick={() => onChangeEraserMode('stroke')}
+              className={`px-2.5 py-1 text-[11px] font-semibold rounded-lg border transition-all ${
+                eraserMode === 'stroke'
+                  ? 'bg-rose-600 border-rose-400 text-white shadow-md shadow-rose-950/50'
+                  : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+              }`}
+              title="획 지우기: 닿은 선이나 메모를 전체 지웁니다"
+            >
+              획 지우기
+            </button>
+            <button
+              onClick={() => onChangeEraserMode('partial')}
+              className={`px-2.5 py-1 text-[11px] font-semibold rounded-lg border transition-all ${
+                eraserMode === 'partial'
+                  ? 'bg-rose-600 border-rose-400 text-white shadow-md shadow-rose-950/50'
+                  : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+              }`}
+              title="부분 지우기: 지우개가 지나는 지점만 지웁니다"
+            >
+              부분 지우기
+            </button>
+          </div>
+
+          <div className="w-px h-4 bg-slate-700/80 flex-shrink-0" />
+
+          <div className="flex items-center gap-1.5 flex-shrink-0">
+            <span className="text-[11px] font-medium text-slate-400">크기:</span>
+            {[10, 20, 40].map((sz) => (
+              <button
+                key={sz}
+                onClick={() => onChangeEraserSize(sz)}
+                className={`px-2 py-0.5 text-[11px] font-semibold rounded-md border transition-all ${
+                  eraserSize === sz
+                    ? 'bg-indigo-600 border-indigo-400 text-white'
+                    : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                }`}
+              >
+                {sz === 10 ? '작게' : sz === 20 ? '보통' : '크게'}
+              </button>
             ))}
           </div>
         </div>

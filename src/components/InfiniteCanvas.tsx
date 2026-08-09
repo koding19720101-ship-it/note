@@ -11,6 +11,8 @@ interface InfiniteCanvasProps {
   fontSize: number;
   textColor: string;
   textBgColor: string;
+  eraserMode?: 'stroke' | 'partial';
+  eraserSize?: number;
   gridStyle: 'dots' | 'graph' | 'none';
   onUpdateElements: (elements: CanvasElement[]) => void;
   onUpdateCamera: (camera: Camera) => void;
@@ -25,6 +27,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   fontSize,
   textColor,
   textBgColor,
+  eraserMode = 'stroke',
+  eraserSize = 20,
   gridStyle,
   onUpdateElements,
   onUpdateCamera,
@@ -43,6 +47,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
   const [draggedTextId, setDraggedTextId] = useState<string | null>(null);
   const [dragOffset, setDragOffset] = useState<Point>({ x: 0, y: 0 });
+  const [eraserCursorPos, setEraserCursorPos] = useState<Point | null>(null);
 
   // State to trigger canvas redraw on window/container resize
   const [, setScreenSize] = useState({ width: window.innerWidth, height: window.innerHeight });
@@ -100,7 +105,81 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     [camera]
   );
 
-  // Render Canvas (Draw Paths & Grid)
+  // Erase function for stroke vs partial mode
+  const eraseAtPosition = useCallback(
+    (world: Point) => {
+      const radius = eraserSize / (2 * camera.zoom);
+
+      if (eraserMode === 'stroke') {
+        // Stroke mode: remove entire elements touched
+        const nextElements = elements.filter((el) => {
+          if (el.type === 'path') {
+            return !el.points.some((p) => Math.hypot(p.x - world.x, p.y - world.y) <= radius);
+          }
+          return true;
+        });
+        if (nextElements.length !== elements.length) {
+          onUpdateElements(nextElements);
+        }
+      } else {
+        // Partial mode: remove points within radius and split path into sub-paths
+        let modified = false;
+        const newElementsList: CanvasElement[] = [];
+
+        elements.forEach((el) => {
+          if (el.type !== 'path') {
+            newElementsList.push(el);
+            return;
+          }
+
+          const hasEraseTarget = el.points.some((p) => Math.hypot(p.x - world.x, p.y - world.y) <= radius);
+          if (!hasEraseTarget) {
+            newElementsList.push(el);
+            return;
+          }
+
+          modified = true;
+          const segments: Point[][] = [];
+          let currentSeg: Point[] = [];
+
+          el.points.forEach((p) => {
+            const dist = Math.hypot(p.x - world.x, p.y - world.y);
+            if (dist > radius) {
+              currentSeg.push(p);
+            } else {
+              if (currentSeg.length > 0) {
+                segments.push(currentSeg);
+                currentSeg = [];
+              }
+            }
+          });
+          if (currentSeg.length > 0) {
+            segments.push(currentSeg);
+          }
+
+          // Add resulting segments
+          segments.forEach((seg) => {
+            if (seg.length >= 2) {
+              newElementsList.push({
+                id: 'path_' + Math.random().toString(36).substring(2, 9),
+                type: 'path',
+                points: seg,
+                strokeColor: el.strokeColor,
+                strokeWidth: el.strokeWidth,
+              });
+            }
+          });
+        });
+
+        if (modified) {
+          onUpdateElements(newElementsList);
+        }
+      }
+    },
+    [elements, camera, eraserMode, eraserSize, onUpdateElements]
+  );
+
+  // Render Canvas (Draw Paths & Grid & Eraser Cursor)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -197,8 +276,22 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       ctx.stroke();
     }
 
+    // 4. Render Eraser Circle Cursor Overlay
+    if (currentTool === 'eraser' && eraserCursorPos) {
+      const radius = eraserSize / (2 * camera.zoom);
+      ctx.beginPath();
+      ctx.arc(eraserCursorPos.x, eraserCursorPos.y, Math.max(2, radius), 0, Math.PI * 2);
+      ctx.strokeStyle = '#f43f5e';
+      ctx.lineWidth = 1.5 / camera.zoom;
+      ctx.setLineDash([4 / camera.zoom, 3 / camera.zoom]);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(244, 63, 94, 0.18)';
+      ctx.fill();
+      ctx.setLineDash([]);
+    }
+
     ctx.restore();
-  }, [elements, camera, currentPath, strokeColor, strokeWidth, gridStyle]);
+  }, [elements, camera, currentPath, strokeColor, strokeWidth, gridStyle, currentTool, eraserCursorPos, eraserSize]);
 
   // Handle Mouse Wheel Zoom
   const handleWheel = (e: React.WheelEvent) => {
@@ -250,18 +343,9 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       onUpdateElements([...elements, newText]);
       setEditingTextId(newText.id);
     } else if (currentTool === 'eraser') {
-      // Erase path nearby
-      const erased = elements.filter((el) => {
-        if (el.type === 'path') {
-          return !el.points.some(
-            (p) => Math.hypot(p.x - world.x, p.y - world.y) < 20 / camera.zoom
-          );
-        }
-        return true;
-      });
-      if (erased.length !== elements.length) {
-        onUpdateElements(erased);
-      }
+      setIsMouseDown(true);
+      setEraserCursorPos(world);
+      eraseAtPosition(world);
     }
   };
 
@@ -276,8 +360,16 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       return;
     }
 
+    const world = screenToWorld(e.clientX, e.clientY);
+
+    if (currentTool === 'eraser') {
+      setEraserCursorPos(world);
+      if (isMouseDown) {
+        eraseAtPosition(world);
+      }
+    }
+
     if (draggedTextId && currentTool === 'move') {
-      const world = screenToWorld(e.clientX, e.clientY);
       const updated = elements.map((el) => {
         if (el.id === draggedTextId && el.type === 'text') {
           return {
@@ -293,21 +385,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     }
 
     if (isMouseDown && currentTool === 'pen') {
-      const world = screenToWorld(e.clientX, e.clientY);
       setCurrentPath((prev) => [...prev, world]);
-    } else if (isMouseDown && currentTool === 'eraser') {
-      const world = screenToWorld(e.clientX, e.clientY);
-      const erased = elements.filter((el) => {
-        if (el.type === 'path') {
-          return !el.points.some(
-            (p) => Math.hypot(p.x - world.x, p.y - world.y) < 20 / camera.zoom
-          );
-        }
-        return true;
-      });
-      if (erased.length !== elements.length) {
-        onUpdateElements(erased);
-      }
     }
   };
 
@@ -435,30 +513,32 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                   <GripHorizontal className="w-3.5 h-3.5" />
                   <span>기획 메모</span>
                 </div>
-                <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                <div className="flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
                   <button
                     onPointerDown={(e) => e.stopPropagation()}
+                    onTouchStart={(e) => e.stopPropagation()}
                     onMouseDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
                       setEditingTextId(isEditing ? null : el.id);
                     }}
-                    className="p-1 hover:bg-black/10 rounded text-slate-700"
+                    className="p-1.5 sm:p-1 hover:bg-black/10 active:bg-black/20 text-slate-700 rounded-lg touch-manipulation"
                     title={isEditing ? '완료' : '편집'}
                   >
-                    <Edit2 className="w-3 h-3" />
+                    <Edit2 className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
                   </button>
                   <button
                     onPointerDown={(e) => e.stopPropagation()}
+                    onTouchStart={(e) => e.stopPropagation()}
                     onMouseDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
                       handleDeleteElement(el.id);
                     }}
-                    className="p-1 hover:bg-rose-500/20 text-rose-600 rounded"
+                    className="p-1.5 sm:p-1 bg-rose-500/10 hover:bg-rose-500/20 active:bg-rose-500/30 text-rose-600 rounded-lg touch-manipulation"
                     title="삭제"
                   >
-                    <Trash2 className="w-3 h-3" />
+                    <Trash2 className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
                   </button>
                 </div>
               </div>

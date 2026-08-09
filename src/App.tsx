@@ -36,6 +36,8 @@ export default function App() {
   const [fontSize, setFontSize] = useState(18);
   const [textColor, setTextColor] = useState('#1e293b');
   const [textBgColor, setTextBgColor] = useState('#fef08a');
+  const [eraserMode, setEraserMode] = useState<'stroke' | 'partial'>('stroke');
+  const [eraserSize, setEraserSize] = useState<number>(20);
   const [gridStyle, setGridStyle] = useState<'dots' | 'graph' | 'none'>('dots');
 
   // UI state
@@ -494,6 +496,10 @@ export default function App() {
         onChangeTextColor={setTextColor}
         textBgColor={textBgColor}
         onChangeTextBgColor={setTextBgColor}
+        eraserMode={eraserMode}
+        onChangeEraserMode={setEraserMode}
+        eraserSize={eraserSize}
+        onChangeEraserSize={setEraserSize}
         canUndo={history.length > 0}
         canRedo={redoStack.length > 0}
         onUndo={handleUndo}
@@ -534,6 +540,8 @@ export default function App() {
         fontSize={fontSize}
         textColor={textColor}
         textBgColor={textBgColor}
+        eraserMode={eraserMode}
+        eraserSize={eraserSize}
         gridStyle={gridStyle}
         onUpdateElements={handleUpdateElements}
         onUpdateCamera={handleUpdateCamera}
