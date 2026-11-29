@@ -22,19 +22,23 @@ import { Edit3, FolderKanban, Server, Download, Code2, Check, ChevronDown, FileD
 export default function App() {
   useEffect(() => {
     const TARGET_TITLE = '게임 개발 기획 노트';
+
+    try {
+      document.title = TARGET_TITLE;
+      Object.defineProperty(document, 'title', {
+        get: () => TARGET_TITLE,
+        set: () => {
+          // Silently block external title changes
+        },
+        configurable: true,
+      });
+    } catch {}
+
     const enforceTitle = () => {
       if (document.title !== TARGET_TITLE) {
-        document.title = TARGET_TITLE;
-      }
-      const titleEl = document.querySelector('title');
-      if (!titleEl || titleEl.textContent !== TARGET_TITLE) {
-        if (titleEl) {
-          titleEl.textContent = TARGET_TITLE;
-        } else {
-          const newTitle = document.createElement('title');
-          newTitle.textContent = TARGET_TITLE;
-          document.head.appendChild(newTitle);
-        }
+        try {
+          document.title = TARGET_TITLE;
+        } catch {}
       }
     };
 
@@ -43,7 +47,7 @@ export default function App() {
     const observer = new MutationObserver(enforceTitle);
     observer.observe(document.head, { childList: true, characterData: true, subtree: true });
 
-    const intervalId = setInterval(enforceTitle, 300);
+    const intervalId = setInterval(enforceTitle, 100);
 
     window.addEventListener('focus', enforceTitle);
     document.addEventListener('visibilitychange', enforceTitle);
