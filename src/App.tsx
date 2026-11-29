@@ -66,6 +66,10 @@ function MainWorkspace() {
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    document.title = '게임 개발 기획 노트';
+  }, []);
+
+  useEffect(() => {
     if (!isExportMenuOpen) return;
     const handleOutside = (e: MouseEvent) => {
       if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
