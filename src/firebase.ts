@@ -3,7 +3,7 @@ import {
   getAuth, 
   GoogleAuthProvider, 
   signInWithPopup, 
-  signInWithRedirect,
+  signInWithCredential,
   getRedirectResult,
   signOut as firebaseSignOut, 
   onAuthStateChanged,
@@ -16,6 +16,7 @@ import {
   setDoc, 
   getDocs, 
   getDoc, 
+  getDocFromServer,
   deleteDoc, 
   query, 
   where, 
@@ -25,7 +26,7 @@ import {
 
 import firebaseConfigJson from '../firebase-applet-config.json';
 
-// Support both firebase-applet-config.json and import.meta.env for deployment platforms like Vercel
+// Support both firebase-applet-config.json and import.meta.env for deployment platforms
 const env = (import.meta as any).env || {};
 const firebaseConfig = {
   apiKey: env.VITE_FIREBASE_API_KEY || firebaseConfigJson.apiKey,
@@ -39,9 +40,29 @@ const firebaseConfig = {
 
 const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 
+export const firebaseProjectId = firebaseConfig.projectId;
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+// Proactively initialize Firebase Auth's popup iframe & origin validation after auth state settles
+// so desktop Chrome / embedded preview iframes do not lose click activation waiting on network loads.
+if (typeof window !== 'undefined' && typeof auth.authStateReady === 'function') {
+  auth.authStateReady()
+    .then(() => {
+      const resolver = (auth as unknown as {
+        _popupRedirectResolver?: {
+          _initialize?: (a: typeof auth) => Promise<unknown>;
+          _originValidation?: (a: typeof auth) => Promise<unknown>;
+        };
+      })._popupRedirectResolver;
+      if (resolver) {
+        Promise.resolve(resolver._initialize?.(auth)).catch(() => {});
+        Promise.resolve(resolver._originValidation?.(auth)).catch(() => {});
+      }
+    })
+    .catch(() => {});
+}
 
 // Custom database ID support from config
 export const db = getFirestore(
@@ -49,33 +70,48 @@ export const db = getFirestore(
   firebaseConfig.firestoreDatabaseId || undefined
 );
 
-export const signInWithGoogle = async (useRedirectMode = false) => {
-  if (useRedirectMode) {
-    await signInWithRedirect(auth, googleProvider);
-    return null;
+// Validate connection to Firestore on startup
+async function testConnection() {
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
+  }
+}
+testConnection();
+
+// Always use signInWithPopup (signInWithRedirect causes 403 inside iframes / unallowlisted redirect URIs)
+export const signInWithGoogle = async () => {
+  const result = await signInWithPopup(auth, googleProvider);
+  return result.user;
+};
+
+export const signInWithGoogleResult = async () => {
+  return signInWithPopup(auth, googleProvider);
+};
+
+export const signInWithGoogleTokens = async (idToken?: string, accessToken?: string) => {
+  if (!idToken && !accessToken) {
+    throw new Error('Missing Google OAuth credentials');
   }
   try {
-    const result = await signInWithPopup(auth, googleProvider);
+    const credential = GoogleAuthProvider.credential(idToken || undefined, accessToken || undefined);
+    const result = await signInWithCredential(auth, credential);
     return result.user;
-  } catch (error: any) {
-    console.error("Google sign in popup error:", error);
-    // If popup is blocked or closed unexpectedly in iframe/mobile, attempt redirect fallback
-    if (
-      error?.code === 'auth/popup-blocked' || 
-      error?.code === 'auth/popup-closed-by-user' ||
-      error?.code === 'auth/cancelled-popup-request'
-    ) {
-      try {
-        console.log("Attempting signInWithRedirect fallback...");
-        await signInWithRedirect(auth, googleProvider);
-        return null;
-      } catch (redirectError) {
-        throw redirectError;
-      }
+  } catch (err) {
+    // Fallback to accessToken alone if idToken fails validation (e.g., nonce mismatch)
+    if (accessToken && idToken) {
+      const fallbackCred = GoogleAuthProvider.credential(undefined, accessToken);
+      const result = await signInWithCredential(auth, fallbackCred);
+      return result.user;
     }
-    throw error;
+    throw err;
   }
 };
+
+export { GoogleAuthProvider };
 
 export const checkRedirectResult = async () => {
   try {
@@ -112,4 +148,3 @@ export {
   onSnapshot 
 };
 export type { User };
-

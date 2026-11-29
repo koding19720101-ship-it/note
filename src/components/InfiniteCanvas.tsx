@@ -1,6 +1,6 @@
 import React, { useRef, useState, useEffect, useCallback } from 'react';
 import { CanvasElement, Camera, ToolType, PathElement, TextElement, Point, NoteConnection } from '../types';
-import { Trash2, Move, Edit2, GripHorizontal, Link2, X } from 'lucide-react';
+import { Trash2, Move, Edit2, GripHorizontal, Link2, X, LocateFixed } from 'lucide-react';
 
 interface InfiniteCanvasProps {
   elements: CanvasElement[];
@@ -19,6 +19,8 @@ interface InfiniteCanvasProps {
   onUpdateElements: (elements: CanvasElement[]) => void;
   onToggleConnection?: (fromId: string, toId: string) => void;
   onDeleteConnection?: (connectionId: string) => void;
+  onFocusConnection?: (connectionId: string) => void;
+  onFocusNoteConnections?: (noteId: string) => void;
   onUpdateCamera: (camera: Camera) => void;
 }
 
@@ -39,6 +41,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   onUpdateElements,
   onToggleConnection,
   onDeleteConnection,
+  onFocusConnection,
+  onFocusNoteConnections,
   onUpdateCamera,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -59,11 +63,48 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
 
   // Note connection selection state
   const [selectedConnectNoteId, setSelectedConnectNoteId] = useState<string | null>(null);
+  const [hoveredConnectTargetId, setHoveredConnectTargetId] = useState<string | null>(null);
+  const [pointerWorldPos, setPointerWorldPos] = useState<Point | null>(null);
+  const [cardSizes, setCardSizes] = useState<Record<string, { width: number; height: number }>>({});
+  const cardElementsRef = useRef<Record<string, HTMLDivElement | null>>({});
 
-  // Clear connection selection if tool changes away from connect
+  // Measure actual rendered sizes of text cards so connection lines attach cleanly to edges
+  useEffect(() => {
+    const observer = new ResizeObserver((entries) => {
+      setCardSizes((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        entries.forEach((entry) => {
+          const target = entry.target as HTMLElement;
+          const id = target.dataset.elementId;
+          if (!id) return;
+          const w = target.offsetWidth;
+          const h = target.offsetHeight;
+          if (!next[id] || next[id].width !== w || next[id].height !== h) {
+            next[id] = { width: w, height: h };
+            changed = true;
+          }
+        });
+        return changed ? next : prev;
+      });
+    });
+
+    Object.keys(cardElementsRef.current).forEach((key) => {
+      const node = cardElementsRef.current[key];
+      if (node) observer.observe(node);
+    });
+
+    return () => observer.disconnect();
+  }, [elements]);
+
+  // Clear connection selection and editing state when switching tools
   useEffect(() => {
     if (currentTool !== 'connect') {
       setSelectedConnectNoteId(null);
+      setHoveredConnectTargetId(null);
+      setPointerWorldPos(null);
+    } else {
+      setEditingTextId(null);
     }
   }, [currentTool]);
 
@@ -92,11 +133,14 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     };
   }, []);
 
-  // Track spacebar for quick panning
+  // Track spacebar for quick panning & Escape to cancel connection selection
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'Space' && !['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) {
         setIsSpacePressed(true);
+      } else if (e.code === 'Escape') {
+        setSelectedConnectNoteId(null);
+        setHoveredConnectTargetId(null);
       }
     };
     const handleKeyUp = (e: KeyboardEvent) => {
@@ -364,6 +408,12 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       setIsMouseDown(true);
       setEraserCursorPos(world);
       eraseAtPosition(world);
+    } else if (currentTool === 'connect') {
+      // Clicking empty canvas cancels active first-text selection
+      if (selectedConnectNoteId) {
+        setSelectedConnectNoteId(null);
+        setHoveredConnectTargetId(null);
+      }
     }
   };
 
@@ -379,6 +429,10 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     }
 
     const world = screenToWorld(e.clientX, e.clientY);
+
+    if (currentTool === 'connect' && selectedConnectNoteId) {
+      setPointerWorldPos(world);
+    }
 
     if (currentTool === 'eraser') {
       setEraserCursorPos(world);
@@ -445,15 +499,19 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     e.stopPropagation();
 
     if (currentTool === 'connect') {
+      setEditingTextId(null);
       if (selectedConnectNoteId === null) {
         setSelectedConnectNoteId(id);
+        setPointerWorldPos(screenToWorld(e.clientX, e.clientY));
       } else if (selectedConnectNoteId === id) {
-        // Clicked same note again -> cancel selection
+        // Clicked same text again -> cancel selection
         setSelectedConnectNoteId(null);
+        setHoveredConnectTargetId(null);
       } else {
-        // Clicked second note -> toggle connection
+        // Clicked second text -> toggle line connection
         onToggleConnection?.(selectedConnectNoteId, id);
         setSelectedConnectNoteId(null);
+        setHoveredConnectTargetId(null);
       }
       return;
     }
@@ -473,6 +531,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
 
   const handleNoteLinkButtonClick = (e: React.MouseEvent, noteId: string) => {
     e.stopPropagation();
+    setEditingTextId(null);
     if (currentTool !== 'connect') {
       onSelectTool?.('connect');
     }
@@ -481,9 +540,11 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       setSelectedConnectNoteId(noteId);
     } else if (selectedConnectNoteId === noteId) {
       setSelectedConnectNoteId(null);
+      setHoveredConnectTargetId(null);
     } else {
       onToggleConnection?.(selectedConnectNoteId, noteId);
       setSelectedConnectNoteId(null);
+      setHoveredConnectTargetId(null);
     }
   };
 
@@ -512,6 +573,53 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     return 'cursor-default';
   };
 
+  // Helper: get rectangle geometry for a text element
+  const getCardRect = (el: TextElement) => {
+    const measured = cardSizes[el.id];
+    const width = measured?.width || el.width || 260;
+    const height = measured?.height || el.height || 110;
+    return { x: el.x, y: el.y, width, height, cx: el.x + width / 2, cy: el.y + height / 2 };
+  };
+
+  // Helper: compute intersection point on card border towards target point
+  const getEdgeAnchor = (
+    rect: { x: number; y: number; width: number; height: number; cx: number; cy: number },
+    target: Point
+  ): { x: number; y: number; side: 'left' | 'right' | 'top' | 'bottom' } => {
+    const dx = target.x - rect.cx;
+    const dy = target.y - rect.cy;
+    if (Math.abs(dx) < 0.001 && Math.abs(dy) < 0.001) {
+      return { x: rect.x + rect.width, y: rect.cy, side: 'right' };
+    }
+    const hw = rect.width / 2;
+    const hh = rect.height / 2;
+    const tx = Math.abs(dx) > 0.001 ? hw / Math.abs(dx) : Infinity;
+    const ty = Math.abs(dy) > 0.001 ? hh / Math.abs(dy) : Infinity;
+    const t = Math.min(tx, ty);
+    const side: 'left' | 'right' | 'top' | 'bottom' =
+      tx < ty ? (dx > 0 ? 'right' : 'left') : dy > 0 ? 'bottom' : 'top';
+    return {
+      x: rect.cx + dx * t,
+      y: rect.cy + dy * t,
+      side,
+    };
+  };
+
+  const getControlPoint = (
+    anchor: { x: number; y: number; side: 'left' | 'right' | 'top' | 'bottom' },
+    dist: number
+  ): Point => {
+    const offset = Math.max(40, Math.min(140, dist * 0.35));
+    if (anchor.side === 'right') return { x: anchor.x + offset, y: anchor.y };
+    if (anchor.side === 'left') return { x: anchor.x - offset, y: anchor.y };
+    if (anchor.side === 'bottom') return { x: anchor.x, y: anchor.y + offset };
+    return { x: anchor.x, y: anchor.y - offset };
+  };
+
+  const selectedSourceEl = selectedConnectNoteId
+    ? (elements.find((e) => e.id === selectedConnectNoteId && e.type === 'text') as TextElement | undefined)
+    : undefined;
+
   return (
     <div
       ref={containerRef}
@@ -524,10 +632,30 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       onPointerCancel={handlePointerUp}
       onPointerLeave={handlePointerUp}
     >
+      {/* Active First-Selection Top Banner */}
+      {currentTool === 'connect' && selectedSourceEl && (
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-30 bg-indigo-600 text-white px-4 py-2 rounded-full shadow-xl border border-indigo-400 flex items-center gap-2 text-xs font-bold pointer-events-auto animate-in fade-in slide-in-from-top-2">
+          <Link2 className="w-4 h-4 animate-pulse flex-shrink-0" />
+          <span>1번째 텍스트 선택됨 — 연결할 2번째 텍스트를 누르세요</span>
+          <button
+            type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              setSelectedConnectNoteId(null);
+              setHoveredConnectTargetId(null);
+            }}
+            className="ml-1 px-2 py-0.5 bg-indigo-800/80 hover:bg-indigo-900 rounded-full text-[10px] transition-colors"
+          >
+            선택 취소
+          </button>
+        </div>
+      )}
+
       {/* Canvas Layer */}
       <canvas ref={canvasRef} className="absolute inset-0 block w-full h-full touch-none" />
 
-      {/* SVG Layer & Interactive HTML Layer for Text Elements and Note Connections */}
+      {/* SVG Layer & Interactive HTML Layer for Text Elements and Connections */}
       <div
         className="absolute inset-0 pointer-events-none touch-none"
         style={{
@@ -539,43 +667,40 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         <svg className="absolute overflow-visible top-0 left-0 w-full h-full pointer-events-none z-0">
           <defs>
             <linearGradient id="lineGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="#6366f1" />
-              <stop offset="100%" stopColor="#a855f7" />
+              <stop offset="0%" stopColor="#4f46e5" />
+              <stop offset="100%" stopColor="#9333ea" />
             </linearGradient>
           </defs>
+
           {connections.map((conn) => {
             const fromEl = elements.find((e) => e.id === conn.fromId && e.type === 'text') as TextElement | undefined;
             const toEl = elements.find((e) => e.id === conn.toId && e.type === 'text') as TextElement | undefined;
             if (!fromEl || !toEl) return null;
 
-            const w1 = fromEl.width || 260;
-            const h1 = 110;
-            const w2 = toEl.width || 260;
-            const h2 = 110;
+            const r1 = getCardRect(fromEl);
+            const r2 = getCardRect(toEl);
+            const p1 = getEdgeAnchor(r1, { x: r2.cx, y: r2.cy });
+            const p2 = getEdgeAnchor(r2, { x: r1.cx, y: r1.cy });
 
-            const x1 = fromEl.x + w1 / 2;
-            const y1 = fromEl.y + h1 / 2;
-            const x2 = toEl.x + w2 / 2;
-            const y2 = toEl.y + h2 / 2;
+            const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+            const cp1 = getControlPoint(p1, dist);
+            const cp2 = getControlPoint(p2, dist);
 
-            const dx = Math.max(40, Math.abs(x2 - x1) * 0.4);
-            const cx1 = x1 < x2 ? x1 + dx : x1 - dx;
-            const cy1 = y1;
-            const cx2 = x1 < x2 ? x2 - dx : x2 + dx;
-            const cy2 = y2;
-
-            const midX = (x1 + x2) / 2;
-            const midY = (y1 + y2) / 2;
+            // Cubic Bezier midpoint at t = 0.5
+            const midX = 0.125 * p1.x + 0.375 * cp1.x + 0.375 * cp2.x + 0.125 * p2.x;
+            const midY = 0.125 * p1.y + 0.375 * cp1.y + 0.375 * cp2.y + 0.125 * p2.y;
+            const pathD = `M ${p1.x} ${p1.y} C ${cp1.x} ${cp1.y}, ${cp2.x} ${cp2.y}, ${p2.x} ${p2.y}`;
 
             return (
               <g key={conn.id} className="pointer-events-auto group">
                 {/* Wide invisible stroke for easy hover & click */}
                 <path
-                  d={`M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`}
+                  d={pathD}
                   fill="none"
                   stroke="transparent"
                   strokeWidth={24}
                   className="cursor-pointer"
+                  onPointerDown={(e) => e.stopPropagation()}
                   onClick={(e) => {
                     e.stopPropagation();
                     onDeleteConnection?.(conn.id);
@@ -583,46 +708,115 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                 />
                 {/* Outer Glow */}
                 <path
-                  d={`M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`}
+                  d={pathD}
                   fill="none"
                   stroke="#a855f7"
-                  strokeWidth={5}
-                  strokeOpacity={0.4}
-                  className="group-hover:stroke-opacity-100 transition-all"
+                  strokeWidth={7}
+                  strokeOpacity={0.22}
+                  className="group-hover:stroke-rose-500 group-hover:stroke-opacity-40 transition-all"
                 />
-                {/* Curved Line */}
+                {/* Solid Base Line */}
                 <path
-                  d={`M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`}
+                  d={pathD}
                   fill="none"
                   stroke="url(#lineGrad)"
                   strokeWidth={3}
-                  strokeDasharray="8 4"
-                  className="animate-[dash_20s_linear_infinite]"
+                  strokeLinecap="round"
+                  className="group-hover:stroke-rose-500 transition-colors"
                 />
+                {/* Animated Flow Dash Overlay */}
+                <path
+                  d={pathD}
+                  fill="none"
+                  stroke="#ffffff"
+                  strokeWidth={1.5}
+                  strokeOpacity={0.65}
+                  strokeDasharray="6 10"
+                  className="animate-[dash_6s_linear_infinite]"
+                />
+                {/* Endpoint Anchor Dots */}
+                <circle cx={p1.x} cy={p1.y} r={5} fill="#4f46e5" stroke="#ffffff" strokeWidth={2} />
+                <circle cx={p2.x} cy={p2.y} r={5} fill="#9333ea" stroke="#ffffff" strokeWidth={2} />
+
                 {/* Interactive Connection Badge */}
                 <foreignObject
-                  x={midX - 42}
+                  x={midX - 50}
                   y={midY - 14}
-                  width={84}
+                  width={100}
                   height={28}
                   className="overflow-visible"
                 >
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onDeleteConnection?.(conn.id);
-                    }}
-                    className="w-full h-full px-2 py-1 bg-slate-900/90 hover:bg-rose-600 text-indigo-200 hover:text-white rounded-full text-[10px] font-bold shadow-lg border border-indigo-500/60 hover:border-rose-400 flex items-center justify-center gap-1 transition-all group-hover:scale-105 active:scale-95"
-                    title="연결 해제 (클릭 시 연결 취소)"
-                  >
-                    <Link2 className="w-3 h-3 flex-shrink-0 text-indigo-400 group-hover:text-white" />
-                    <span>연관노트</span>
-                    <X className="w-3 h-3 text-rose-300 group-hover:text-white flex-shrink-0" />
-                  </button>
+                  <div className="w-full h-full bg-slate-900/95 rounded-full shadow-md border border-indigo-400/70 flex items-center justify-between overflow-hidden">
+                    <button
+                      type="button"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onFocusConnection?.(conn.id);
+                      }}
+                      className="flex-1 h-full px-2 hover:bg-indigo-600 text-indigo-100 hover:text-white text-[10px] font-bold flex items-center justify-center gap-1 transition-colors"
+                      title="이 두 텍스트가 있는 곳으로 화면 이동"
+                    >
+                      <LocateFixed className="w-3 h-3 flex-shrink-0 text-indigo-300" />
+                      <span>둘 보기</span>
+                    </button>
+                    <button
+                      type="button"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeleteConnection?.(conn.id);
+                      }}
+                      className="h-full px-1.5 hover:bg-rose-600 text-rose-300 hover:text-white border-l border-slate-700/80 flex items-center justify-center transition-colors"
+                      title="연결 해제"
+                    >
+                      <X className="w-3 h-3 flex-shrink-0" />
+                    </button>
+                  </div>
                 </foreignObject>
               </g>
             );
           })}
+
+          {/* Live Preview Line while choosing second text */}
+          {currentTool === 'connect' && selectedSourceEl && (pointerWorldPos || hoveredConnectTargetId) && (() => {
+            const r1 = getCardRect(selectedSourceEl);
+            const targetEl =
+              hoveredConnectTargetId && hoveredConnectTargetId !== selectedSourceEl.id
+                ? (elements.find((e) => e.id === hoveredConnectTargetId && e.type === 'text') as TextElement | undefined)
+                : undefined;
+
+            const targetPoint = targetEl
+              ? (() => {
+                  const r2 = getCardRect(targetEl);
+                  return getEdgeAnchor(r2, { x: r1.cx, y: r1.cy });
+                })()
+              : pointerWorldPos;
+
+            if (!targetPoint) return null;
+
+            const p1 = getEdgeAnchor(r1, targetPoint);
+            const dist = Math.hypot(targetPoint.x - p1.x, targetPoint.y - p1.y);
+            const cp1 = getControlPoint(p1, dist);
+            const cp2 = targetEl
+              ? getControlPoint(targetPoint as { x: number; y: number; side: 'left' | 'right' | 'top' | 'bottom' }, dist)
+              : targetPoint;
+
+            return (
+              <g className="pointer-events-none">
+                <path
+                  d={`M ${p1.x} ${p1.y} C ${cp1.x} ${cp1.y}, ${cp2.x} ${cp2.y}, ${targetPoint.x} ${targetPoint.y}`}
+                  fill="none"
+                  stroke="#6366f1"
+                  strokeWidth={3}
+                  strokeDasharray="8 6"
+                  strokeLinecap="round"
+                />
+                <circle cx={p1.x} cy={p1.y} r={5} fill="#4f46e5" stroke="#ffffff" strokeWidth={2} />
+                <circle cx={targetPoint.x} cy={targetPoint.y} r={5} fill="#a855f7" stroke="#ffffff" strokeWidth={2} />
+              </g>
+            );
+          })()}
         </svg>
 
         {elements.map((el) => {
@@ -630,15 +824,35 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
 
           const isEditing = editingTextId === el.id;
           const isSelectedForConnect = selectedConnectNoteId === el.id;
+          const isHoveredTarget =
+            currentTool === 'connect' &&
+            selectedConnectNoteId !== null &&
+            selectedConnectNoteId !== el.id &&
+            hoveredConnectTargetId === el.id;
+          const isAlreadyConnectedToSelected =
+            selectedConnectNoteId !== null &&
+            connections.some(
+              (c) =>
+                (c.fromId === selectedConnectNoteId && c.toId === el.id) ||
+                (c.toId === selectedConnectNoteId && c.fromId === el.id)
+            );
           const hasConnection = connections.some((c) => c.fromId === el.id || c.toId === el.id);
 
           return (
             <div
               key={el.id}
+              ref={(node) => {
+                cardElementsRef.current[el.id] = node;
+              }}
+              data-element-id={el.id}
               id={`text-element-${el.id}`}
               className={`absolute pointer-events-auto group rounded-xl p-3 shadow-md border transition-all touch-none z-10 ${
                 isSelectedForConnect
-                  ? 'ring-4 ring-indigo-500 border-indigo-500 shadow-xl shadow-indigo-500/20 scale-[1.02]'
+                  ? 'ring-4 ring-indigo-500 border-indigo-500 shadow-xl shadow-indigo-500/25 scale-[1.02]'
+                  : isHoveredTarget
+                  ? isAlreadyConnectedToSelected
+                    ? 'ring-4 ring-rose-500 border-rose-500 shadow-xl shadow-rose-500/20 scale-[1.02] cursor-pointer'
+                    : 'ring-4 ring-violet-500 border-violet-500 shadow-xl shadow-violet-500/20 scale-[1.02] cursor-pointer'
                   : currentTool === 'connect'
                   ? 'hover:ring-2 hover:ring-indigo-400 hover:border-indigo-400 cursor-pointer'
                   : currentTool === 'move'
@@ -655,6 +869,16 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                 borderColor: el.bgColor === '#ffffff' ? '#e2e8f0' : 'rgba(0,0,0,0.08)',
                 color: el.color || '#1e293b',
               }}
+              onPointerEnter={() => {
+                if (currentTool === 'connect' && selectedConnectNoteId) {
+                  setHoveredConnectTargetId(el.id);
+                }
+              }}
+              onPointerLeave={() => {
+                if (hoveredConnectTargetId === el.id) {
+                  setHoveredConnectTargetId(null);
+                }
+              }}
               onPointerDown={(e) => handleStartDragText(e, el.id, el.x, el.y)}
             >
               {/* Header Bar for Sticky Box */}
@@ -663,12 +887,22 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                   <GripHorizontal className="w-3.5 h-3.5" />
                   <span>기획 메모</span>
                   {hasConnection && (
-                    <span className="ml-1 px-1.5 py-0.2 bg-indigo-600 text-white rounded-full text-[9px] font-bold lowercase">
-                      연결됨
-                    </span>
+                    <button
+                      type="button"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onFocusNoteConnections?.(el.id);
+                      }}
+                      className="ml-1 px-1.5 py-0.2 bg-indigo-600 hover:bg-violet-600 text-white rounded-full text-[9px] font-bold flex items-center gap-0.5 transition-colors cursor-pointer"
+                      title="연결된 두 텍스트 위치로 화면 바로 이동"
+                    >
+                      <LocateFixed className="w-2.5 h-2.5" />
+                      <span>연결됨</span>
+                    </button>
                   )}
                 </div>
-                <div className="flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                <div className="flex items-center gap-1 opacity-90 sm:opacity-60 sm:group-hover:opacity-100 transition-opacity">
                   <button
                     onPointerDown={(e) => e.stopPropagation()}
                     onTouchStart={(e) => e.stopPropagation()}
@@ -679,7 +913,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                         ? 'bg-indigo-600 text-white'
                         : 'hover:bg-black/10 active:bg-black/20 text-slate-700'
                     }`}
-                    title={isSelectedForConnect ? '선택 취소' : '다른 노트와 연결'}
+                    title={isSelectedForConnect ? '선택 취소' : '다른 텍스트와 선으로 연결'}
                   >
                     <Link2 className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
                   </button>
@@ -712,11 +946,24 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                 </div>
               </div>
 
-              {/* Selection banner when active in connection mode */}
+              {/* Selection / Hover banner in connection mode */}
               {isSelectedForConnect && (
                 <div className="mb-2 px-2 py-1 bg-indigo-600 text-white rounded-md text-[10px] font-bold flex items-center justify-between shadow">
-                  <span>🔗 연결할 대상 노트를 클릭하세요</span>
-                  <span className="text-[9px] opacity-80 underline cursor-pointer">다시 누르면 취소</span>
+                  <span>1번째 선택됨 — 연결할 텍스트 클릭</span>
+                  <span className="text-[9px] opacity-80 underline">다시 누르면 취소</span>
+                </div>
+              )}
+              {isHoveredTarget && (
+                <div
+                  className={`mb-2 px-2 py-1 text-white rounded-md text-[10px] font-bold flex items-center justify-between shadow ${
+                    isAlreadyConnectedToSelected ? 'bg-rose-600' : 'bg-violet-600'
+                  }`}
+                >
+                  <span>
+                    {isAlreadyConnectedToSelected
+                      ? '이미 연결됨 — 누르면 선 연결 해제'
+                      : '2번째 대상 — 누르면 선으로 연결!'}
+                  </span>
                 </div>
               )}
 
@@ -736,8 +983,14 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                 />
               ) : (
                 <div
-                  onDoubleClick={() => setEditingTextId(el.id)}
-                  className="whitespace-pre-wrap break-words font-medium leading-relaxed cursor-text"
+                  onDoubleClick={() => {
+                    if (currentTool !== 'connect' && currentTool !== 'eraser') {
+                      setEditingTextId(el.id);
+                    }
+                  }}
+                  className={`whitespace-pre-wrap break-words font-medium leading-relaxed ${
+                    currentTool === 'connect' ? 'cursor-pointer' : 'cursor-text'
+                  }`}
                   style={{ fontSize: `${el.fontSize || 16}px` }}
                 >
                   {el.text || <span className="opacity-40 font-normal">내용 없음 (더블 클릭하여 작성)</span>}

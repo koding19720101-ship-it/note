@@ -1,6 +1,16 @@
-import React, { useState } from 'react';
-import { Project } from '../types';
-import { User, signInWithGoogle, logoutUser } from '../firebase';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { AppUser, Project } from '../types';
+import {
+  firebaseProjectId,
+  signInWithGoogle,
+  signInWithGoogleTokens,
+  logoutUser,
+} from '../firebase';
+import {
+  loginWithServerEmail,
+  registerWithServerEmail,
+  logoutServerUser,
+} from '../utils/serverAuth';
 import { 
   Plus, 
   Gamepad2, 
@@ -13,12 +23,34 @@ import {
   Cloud, 
   CloudOff, 
   LogOut, 
-  LogIn, 
   ChevronLeft, 
   ChevronRight,
   Clock,
-  Sparkles
+  ExternalLink,
+  Copy,
+  Loader2,
+  Mail,
+  Lock,
+  User as UserIcon
 } from 'lucide-react';
+
+const generateHexToken = (byteLength = 24): string => {
+  const bytes = new Uint8Array(byteLength);
+  if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+    window.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < byteLength; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+};
+
+const sha256Hex = async (input: string): Promise<string> => {
+  const encoded = new TextEncoder().encode(input);
+  const digest = await window.crypto.subtle.digest('SHA-256', encoded);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+};
 
 interface SidebarProps {
   projects: Project[];
@@ -27,7 +59,7 @@ interface SidebarProps {
   onNewProject: () => void;
   onRenameProject: (id: string, newTitle: string) => void;
   onDeleteProject: (id: string) => void;
-  user: User | null;
+  user: AppUser | null;
   isSaving: boolean;
   isOpen: boolean;
   onToggleOpen: () => void;
@@ -90,16 +122,192 @@ export const Sidebar: React.FC<SidebarProps> = ({
     host: string;
   } | null>(null);
 
-  const handleGoogleLogin = async (useRedirect = false) => {
+  const [copiedUrl, setCopiedUrl] = useState(false);
+  const [showEmailAuth, setShowEmailAuth] = useState(true);
+  const [emailAuthMode, setEmailAuthMode] = useState<'login' | 'signup'>('login');
+  const [emailInput, setEmailInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [nameInput, setNameInput] = useState('');
+  const [emailAuthError, setEmailAuthError] = useState<string | null>(null);
+  const [isEmailSubmitting, setIsEmailSubmitting] = useState(false);
+  const [bridgeSession, setBridgeSession] = useState<{
+    sessionId: string;
+    claimSecret: string;
+    initialized: boolean;
+  } | null>(null);
+  const [isWaitingBridge, setIsWaitingBridge] = useState(false);
+  const bridgeHandledRef = useRef(false);
+  const bridgeInitPromiseRef = useRef<Promise<void> | null>(null);
+
+  const currentHref = typeof window !== 'undefined' ? window.location.href : '#';
+  const isInIframe = typeof window !== 'undefined' && (() => {
     try {
+      return window.self !== window.top;
+    } catch {
+      return true;
+    }
+  })();
+
+  const prepareBridgeSession = useCallback(() => {
+    if (typeof window === 'undefined' || !window.crypto?.subtle) return null;
+    const sessionId = generateHexToken(24);
+    const claimSecret = generateHexToken(24);
+    const nextSession = { sessionId, claimSecret, initialized: false };
+    setBridgeSession(nextSession);
+    bridgeHandledRef.current = false;
+
+    const initPromise = (async () => {
+      try {
+        const claimSecretHash = await sha256Hex(claimSecret);
+        const res = await fetch('/api/auth/bridge/init', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId, claimSecretHash }),
+        });
+        if (res.ok) {
+          setBridgeSession((prev) =>
+            prev && prev.sessionId === sessionId ? { ...prev, initialized: true } : prev
+          );
+        }
+      } catch {
+        // Ignore transient init error; opener postMessage still works
+      }
+    })();
+
+    bridgeInitPromiseRef.current = initPromise;
+    return nextSession;
+  }, []);
+
+  useEffect(() => {
+    if (user) {
+      setIsWaitingBridge(false);
+      setBridgeSession(null);
+      return;
+    }
+    if ((isInIframe || authError?.code === 'auth/popup-blocked') && !bridgeSession) {
+      prepareBridgeSession();
+    }
+  }, [user, isInIframe, authError?.code, bridgeSession, prepareBridgeSession]);
+
+  useEffect(() => {
+    if (!isWaitingBridge || !bridgeSession || user) return;
+
+    const completeSignIn = async (idToken?: string, accessToken?: string) => {
+      if (bridgeHandledRef.current) return;
+      if (!idToken && !accessToken) return;
+      bridgeHandledRef.current = true;
       setIsLoggingIn(true);
-      setAuthError(null);
-      await signInWithGoogle(useRedirect);
+      try {
+        await signInWithGoogleTokens(idToken, accessToken);
+        setAuthError(null);
+        setIsWaitingBridge(false);
+      } catch (err: any) {
+        bridgeHandledRef.current = false;
+        setIsWaitingBridge(false);
+        setAuthError({
+          code: err?.code || 'bridge-signin-failed',
+          message: err?.message || '구글 계정 연동 중 오류가 발생했습니다.',
+          host: window.location.hostname,
+        });
+      } finally {
+        setIsLoggingIn(false);
+      }
+    };
+
+    const handleMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      const data = event.data;
+      if (
+        data &&
+        data.type === 'FIREBASE_AUTH_BRIDGE' &&
+        data.sessionId === bridgeSession.sessionId
+      ) {
+        completeSignIn(data.idToken, data.accessToken);
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+
+    const pollInterval = window.setInterval(async () => {
+      if (bridgeHandledRef.current) return;
+      try {
+        const res = await fetch('/api/auth/bridge/claim', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sessionId: bridgeSession.sessionId,
+            claimSecret: bridgeSession.claimSecret,
+          }),
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data?.status === 'ready') {
+          completeSignIn(data.idToken, data.accessToken);
+        }
+      } catch {
+        // Ignore transient network poll failures
+      }
+    }, 1200);
+
+    const expiryTimeout = window.setTimeout(() => {
+      setIsWaitingBridge(false);
+    }, 3 * 60 * 1000);
+
+    return () => {
+      window.removeEventListener('message', handleMessage);
+      window.clearInterval(pollInterval);
+      window.clearTimeout(expiryTimeout);
+    };
+  }, [isWaitingBridge, bridgeSession, user]);
+
+  const handleStartBridgeWait = () => {
+    setAuthError(null);
+    bridgeHandledRef.current = false;
+    setIsWaitingBridge(true);
+  };
+
+  const bridgeHref = bridgeSession
+    ? `/?auth_bridge=1&session=${encodeURIComponent(bridgeSession.sessionId)}`
+    : '#';
+
+  const handleCopyUrl = () => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      navigator.clipboard.writeText(currentHref).then(() => {
+        setCopiedUrl(true);
+        setTimeout(() => setCopiedUrl(false), 2000);
+      }).catch(() => {});
+    }
+  };
+
+  const handleGoogleLogin = async () => {
+    // Invoke popup immediately on the user click stack before React state updates
+    const loginPromise = signInWithGoogle();
+    setIsLoggingIn(true);
+    setAuthError(null);
+    try {
+      await loginPromise;
     } catch (err: any) {
-      console.error('Google Sign In Error:', err);
+      const code = err?.code || 'unknown';
       const currentHost = window.location.hostname;
+      if (code === 'auth/popup-closed-by-user') {
+        return;
+      }
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/cancelled-popup-request' ||
+        code === 'auth/operation-not-supported-in-this-environment'
+      ) {
+        // Expected inside restricted iframes or browsers with popup blockers; guide user to open in a new tab
+        setAuthError({
+          code,
+          message: err?.message || '팝업이 차단되었습니다.',
+          host: currentHost,
+        });
+        return;
+      }
+      console.error('Google Sign In Error:', err);
       setAuthError({
-        code: err?.code || 'unknown',
+        code,
         message: err?.message || '알 수 없는 오류가 발생했습니다.',
         host: currentHost,
       });
@@ -108,9 +316,41 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
   };
 
-  const handleGoogleLogout = async () => {
+  const handleLogout = async () => {
     if (confirm('로그아웃 하시겠습니까?')) {
-      await logoutUser();
+      if (user?.provider === 'local-server') {
+        await logoutServerUser();
+      } else {
+        await logoutUser();
+      }
+    }
+  };
+
+  const handleEmailAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setEmailAuthError(null);
+
+    if (!emailInput.trim() || !passwordInput) {
+      setEmailAuthError('이메일과 비밀번호를 모두 입력해 주세요.');
+      return;
+    }
+    if (emailAuthMode === 'signup' && passwordInput.length < 6) {
+      setEmailAuthError('비밀번호는 최소 6자 이상이어야 합니다.');
+      return;
+    }
+
+    setIsEmailSubmitting(true);
+    try {
+      if (emailAuthMode === 'login') {
+        await loginWithServerEmail(emailInput, passwordInput);
+      } else {
+        await registerWithServerEmail(emailInput, passwordInput, nameInput);
+      }
+      setPasswordInput('');
+    } catch (err: any) {
+      setEmailAuthError(err?.message || '이메일 인증 처리 중 오류가 발생했습니다.');
+    } finally {
+      setIsEmailSubmitting(false);
     }
   };
 
@@ -315,12 +555,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 />
               ) : (
                 <div className="w-8 h-8 rounded-full bg-indigo-600 text-white font-bold text-xs flex items-center justify-center flex-shrink-0">
-                  {user.displayName ? user.displayName[0] : 'U'}
+                  {(user.displayName || user.email || 'U')[0].toUpperCase()}
                 </div>
               )}
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-slate-100 truncate">
-                  {user.displayName || '구글 사용자'}
+                  {user.displayName || user.email?.split('@')[0] || '사용자'}
                 </p>
                 <p className="text-[10px] text-slate-400 truncate">
                   {user.email}
@@ -328,7 +568,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
             </div>
             <button
-              onClick={handleGoogleLogout}
+              onClick={handleLogout}
               id="google-logout-btn"
               className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-slate-800 rounded-lg transition-colors flex-shrink-0"
               title="로그아웃"
@@ -337,12 +577,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
           </div>
         ) : (
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             <button
-              onClick={() => handleGoogleLogin(false)}
+              onClick={handleGoogleLogin}
               disabled={isLoggingIn}
               id="google-login-btn"
-              className="w-full py-2 px-3 bg-indigo-600 hover:bg-indigo-500 border border-indigo-500 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 transition-all active:scale-[0.98] disabled:opacity-50 shadow-md shadow-indigo-950/50"
+              className="w-full py-2.5 px-3 bg-indigo-600 hover:bg-indigo-500 border border-indigo-500 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 transition-all active:scale-[0.98] disabled:opacity-50 shadow-md shadow-indigo-950/50"
             >
               <svg className="w-4 h-4 flex-shrink-0 bg-white rounded-full p-0.5" viewBox="0 0 24 24">
                 <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
@@ -354,16 +594,137 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
 
             <button
-              onClick={() => handleGoogleLogin(true)}
-              disabled={isLoggingIn}
-              className="w-full py-1.5 px-3 bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] rounded-lg border border-slate-700/60 transition-all flex items-center justify-center gap-1.5"
-              title="팝업이 안 뜨거나 차단될 때 사용하세요"
+              type="button"
+              onClick={() => {
+                setShowEmailAuth((prev) => !prev);
+                setEmailAuthError(null);
+              }}
+              id="toggle-email-auth-btn"
+              className="w-full py-2 px-3 bg-slate-800/90 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold rounded-xl flex items-center justify-center gap-2 transition-colors"
             >
-              <span>리다이렉트(페이지 이동) 로그인</span>
+              <Mail className="w-3.5 h-3.5 text-indigo-400" />
+              <span>{showEmailAuth ? '이메일 로그인 접기' : '이메일로 로그인 / 가입'}</span>
             </button>
 
-            <p className="text-[10px] text-slate-400 text-center leading-normal">
-              구글 로그인 시 모든 기획 노트가 클라우드에 자동 저장되어 다른 기기에서도 확인 가능합니다.
+            {showEmailAuth && (
+              <form
+                onSubmit={handleEmailAuthSubmit}
+                id="email-auth-form"
+                className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 space-y-2"
+              >
+                <div className="grid grid-cols-2 gap-1 bg-slate-950 p-0.5 rounded-lg border border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEmailAuthMode('login');
+                      setEmailAuthError(null);
+                    }}
+                    className={`py-1 text-[11px] font-semibold rounded-md transition-colors ${
+                      emailAuthMode === 'login'
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    로그인
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEmailAuthMode('signup');
+                      setEmailAuthError(null);
+                    }}
+                    className={`py-1 text-[11px] font-semibold rounded-md transition-colors ${
+                      emailAuthMode === 'signup'
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    회원가입
+                  </button>
+                </div>
+
+                {emailAuthMode === 'signup' && (
+                  <div className="relative">
+                    <UserIcon className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
+                    <input
+                      type="text"
+                      value={nameInput}
+                      onChange={(e) => setNameInput(e.target.value)}
+                      placeholder="닉네임 (선택)"
+                      className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-slate-950 border border-slate-800 rounded-lg text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                )}
+
+                <div className="relative">
+                  <Mail className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
+                  <input
+                    type="email"
+                    value={emailInput}
+                    onChange={(e) => setEmailInput(e.target.value)}
+                    placeholder="이메일 주소"
+                    required
+                    className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-slate-950 border border-slate-800 rounded-lg text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+
+                <div className="relative">
+                  <Lock className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
+                  <input
+                    type="password"
+                    value={passwordInput}
+                    onChange={(e) => setPasswordInput(e.target.value)}
+                    placeholder="비밀번호 (6자 이상)"
+                    required
+                    minLength={6}
+                    className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-slate-950 border border-slate-800 rounded-lg text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+
+                {emailAuthError && (
+                  <div className="p-2 rounded-lg bg-rose-950/70 border border-rose-700/60 text-[10px] text-rose-200 leading-relaxed">
+                    <p>{emailAuthError}</p>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={isEmailSubmitting}
+                  id="email-auth-submit-btn"
+                  className="w-full py-2 px-3 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold rounded-lg transition-colors flex items-center justify-center gap-1.5"
+                >
+                  {isEmailSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{emailAuthMode === 'login' ? '이메일로 로그인' : '이메일로 가입하기'}</span>
+                </button>
+              </form>
+            )}
+
+            {isWaitingBridge && (
+              <div className="p-2.5 rounded-xl bg-indigo-950/70 border border-indigo-500/50 text-[11px] text-indigo-100 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 font-semibold text-indigo-200">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin flex-shrink-0" />
+                    새 탭에서 구글 로그인 대기 중...
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsWaitingBridge(false);
+                      prepareBridgeSession();
+                    }}
+                    className="text-[10px] text-slate-300 hover:text-white underline flex-shrink-0"
+                  >
+                    취소
+                  </button>
+                </div>
+                <p className="text-[10px] text-indigo-200/80 leading-relaxed">
+                  새 탭에서 구글 계정을 선택하시면 이 화면에도 자동 로그인됩니다.
+                </p>
+              </div>
+            )}
+
+            <p className="text-[10px] text-slate-400 text-center leading-normal pt-0.5">
+              로그인 시 모든 기획 노트가 클라우드에 실시간 동기화됩니다.
             </p>
           </div>
         )}
@@ -375,7 +736,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="bg-slate-900 border border-slate-700 text-slate-100 rounded-2xl max-w-md w-full p-5 shadow-2xl animate-in fade-in zoom-in-95">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3 mb-3">
               <h3 className="text-sm font-bold text-rose-400 flex items-center gap-2">
-                ⚠️ 구글 로그인 오류 안내
+                ⚠️ 구글 로그인 안내
               </h3>
               <button
                 onClick={() => setAuthError(null)}
@@ -385,7 +746,42 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </button>
             </div>
 
-            {authError.code === 'auth/unauthorized-domain' ? (
+            {authError.code === 'auth/popup-blocked' || authError.code === 'auth/cancelled-popup-request' || authError.code === 'auth/operation-not-supported-in-this-environment' ? (
+              <div className="space-y-3 text-xs text-slate-300">
+                <p className="font-semibold text-amber-300">
+                  브라우저에서 로그인 팝업이 차단되었습니다.
+                </p>
+                <div className="space-y-1.5 text-[11px] text-slate-300 leading-relaxed bg-slate-800/60 p-3 rounded-xl border border-slate-700/60">
+                  <p className="font-bold text-white">해결 방법:</p>
+                  <ol className="list-decimal list-inside space-y-1 text-slate-300">
+                    <li><b>이 창에서 바로 로그인</b>하려면 주소창 오른쪽의 <b>팝업 차단 아이콘</b>을 눌러 <b>항상 허용</b>으로 바꾼 뒤 아래 <b>팝업으로 다시 시도</b>를 누르세요.</li>
+                    <li>팝업 허용이 어려운 경우 <b>새 탭에서 로그인 연동</b>을 누르면 새 탭에서 로그인 후 현재 창에 자동 반영됩니다.</li>
+                  </ol>
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthError(null);
+                      handleGoogleLogin();
+                    }}
+                    className="flex-1 py-2.5 px-3 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-xl text-xs shadow-md flex items-center justify-center gap-1.5"
+                  >
+                    <span>팝업으로 다시 시도</span>
+                  </button>
+                  <a
+                    href={bridgeHref}
+                    target="_blank"
+                    rel="opener"
+                    onClick={handleStartBridgeWait}
+                    className="flex-1 py-2.5 px-3 bg-slate-800 hover:bg-slate-700 text-slate-100 font-semibold rounded-xl text-xs border border-slate-700 flex items-center justify-center gap-1.5"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>새 탭에서 로그인 연동</span>
+                  </a>
+                </div>
+              </div>
+            ) : authError.code === 'auth/unauthorized-domain' ? (
               <div className="space-y-3 text-xs text-slate-300">
                 <p className="font-semibold text-amber-300">
                   현재 접속한 도메인이 Firebase 승인 도메인 목록에 등록되지 않았습니다.
@@ -393,56 +789,60 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800 space-y-1.5">
                   <span className="text-[11px] text-slate-400 block font-medium">등록할 도메인 주소:</span>
                   <div className="flex items-center justify-between bg-slate-900 px-2.5 py-1.5 rounded border border-slate-700 text-indigo-300 font-mono text-xs select-all">
-                    <span>{authError.host}</span>
+                    <span className="truncate">{authError.host}</span>
                     <button
+                      type="button"
                       onClick={() => {
-                        navigator.clipboard.writeText(authError.host);
-                        alert(`'${authError.host}' 주소가 복사되었습니다!`);
+                        navigator.clipboard.writeText(authError.host).then(() => {
+                          setCopiedUrl(true);
+                          setTimeout(() => setCopiedUrl(false), 2000);
+                        }).catch(() => {});
                       }}
-                      className="text-[10px] bg-indigo-600 hover:bg-indigo-500 text-white px-2 py-0.5 rounded ml-2 flex-shrink-0"
+                      className="text-[10px] bg-indigo-600 hover:bg-indigo-500 text-white px-2 py-0.5 rounded ml-2 flex-shrink-0 inline-flex items-center gap-1"
                     >
-                      복사
+                      <Copy className="w-2.5 h-2.5" />
+                      <span>{copiedUrl ? '복사됨' : '복사'}</span>
                     </button>
                   </div>
                 </div>
-
-                <div className="space-y-1 text-[11px] text-slate-400 leading-relaxed bg-slate-800/50 p-2.5 rounded-xl">
-                  <p className="font-bold text-slate-200">🛠️ Firebase 콘솔 해결 방법 (1분 소요):</p>
-                  <ol className="list-decimal list-inside space-y-1">
-                    <li><a href="https://console.firebase.google.com" target="_blank" rel="noreferrer" className="text-indigo-400 underline">Firebase 콘솔</a> 이동</li>
-                    <li>해당 프로젝트 선택 &gt; <b>Authentication</b> 메뉴</li>
-                    <li><b>Settings(설정)</b> &gt; <b>Authorized domains(승인된 도메인)</b></li>
-                    <li>위에서 복사한 <code className="text-amber-300">{authError.host}</code> 추가 후 저장</li>
-                  </ol>
-                </div>
+                <a
+                  href={`https://console.firebase.google.com/project/${firebaseProjectId}/authentication/settings`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-xl text-xs shadow-md flex items-center justify-center gap-1.5"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Firebase 승인 도메인 설정 열기</span>
+                </a>
+                <p className="text-[11px] text-slate-400 leading-relaxed">
+                  도메인 등록 전에도 왼쪽 하단의 <b>이메일로 로그인 / 가입</b>은 바로 이용하실 수 있습니다.
+                </p>
               </div>
             ) : authError.code?.includes('403') || authError.message?.includes('403') || authError.message?.includes('blocked') ? (
               <div className="space-y-3 text-xs text-slate-300">
                 <p className="font-semibold text-amber-300">
-                  Google API 또는 Firebase 403 권한 차단 오류가 발생했습니다.
+                  Google 인증 403 접근 제한 오류가 감지되었습니다.
                 </p>
                 <p className="bg-slate-950 p-2.5 rounded-xl border border-slate-800 text-slate-300 font-mono text-[11px]">
                   {authError.message}
                 </p>
                 <div className="space-y-1.5 text-[11px] text-slate-400 leading-relaxed bg-slate-800/50 p-2.5 rounded-xl">
-                  <p className="font-bold text-slate-200">🛠️ 403 오류 해결 가이드:</p>
+                  <p className="font-bold text-slate-200">해결 방법:</p>
                   <ul className="list-disc list-inside space-y-1">
-                    <li><b>GCP API 키 리퍼러 제한:</b> Google Cloud 콘솔 &gt; 사용자 인증 정보에서 API 키 제한에 현재 도메인(<code className="text-amber-300">{authError.host}</code>)이 추가되어 있는지 확인하세요.</li>
-                    <li><b>Identity Toolkit API:</b> Google Cloud 콘솔에서 Identity Toolkit API가 활성화되어 있는지 확인하세요.</li>
-                    <li><b>리다이렉트 로그인 사용:</b> 아래 버튼을 눌러 리다이렉트 방식으로 다시 시도해 보세요.</li>
+                    <li>인앱 브라우저(카카오톡 등)나 iFrame 미리보기에서는 Google 정책상 403이 발생할 수 있습니다.</li>
+                    <li>아래 버튼을 눌러 Chrome/Safari 등 기본 브라우저의 새 탭에서 다시 로그인해 주세요.</li>
                   </ul>
                 </div>
-                <div className="flex gap-2 pt-1">
-                  <button
-                    onClick={() => {
-                      setAuthError(null);
-                      handleGoogleLogin(true);
-                    }}
-                    className="flex-1 py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-xl text-xs shadow-md"
-                  >
-                    리다이렉트 방식으로 로그인 시도
-                  </button>
-                </div>
+                <a
+                  href={currentHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => setAuthError(null)}
+                  className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-xl text-xs shadow-md flex items-center justify-center gap-1.5"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>새 탭에서 열기</span>
+                </a>
               </div>
             ) : (
               <div className="space-y-3 text-xs text-slate-300">
@@ -454,11 +854,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <button
                     onClick={() => {
                       setAuthError(null);
-                      handleGoogleLogin(true);
+                      handleGoogleLogin();
                     }}
                     className="flex-1 py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-xl text-xs"
                   >
-                    리다이렉트 로그인 재시도
+                    구글 로그인 재시도
                   </button>
                 </div>
               </div>

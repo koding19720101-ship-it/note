@@ -59,3 +59,12 @@ export interface ChatMessage {
   content: string;
   timestamp: number;
 }
+
+export interface AppUser {
+  uid: string;
+  email: string | null;
+  displayName: string | null;
+  photoURL: string | null;
+  provider: 'firebase' | 'local-server';
+}
+

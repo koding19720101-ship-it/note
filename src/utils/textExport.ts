@@ -1,30 +1,91 @@
-import { Project, PathElement } from '../types';
+import { Project, PathElement, TextElement } from '../types';
+
+const getNotePreview = (text?: string, maxLen = 40): string => {
+  const clean = (text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '(내용 없음)';
+  return clean.length > maxLen ? `${clean.slice(0, maxLen)}...` : clean;
+};
+
+const getTextBoxSize = (el: TextElement): { width: number; height: number } => {
+  if (typeof document !== 'undefined') {
+    const domEl = document.getElementById(`text-element-${el.id}`);
+    if (domEl && domEl.offsetWidth > 0 && domEl.offsetHeight > 0) {
+      return { width: domEl.offsetWidth, height: domEl.offsetHeight };
+    }
+  }
+  return {
+    width: el.width || 260,
+    height: el.height || 110,
+  };
+};
 
 export const exportProjectToText = (project: Project): boolean => {
   try {
-    const textElements = project.elements.filter((e) => e.type === 'text');
-    const pathElements = project.elements.filter((e) => e.type === 'path') as PathElement[];
+    const textElements = project.elements.filter((e): e is TextElement => e.type === 'text');
+    const pathElements = project.elements.filter((e): e is PathElement => e.type === 'path');
+    const connections = project.connections || [];
     const dateStr = new Date(project.updatedAt || Date.now()).toLocaleString('ko-KR');
+
+    // Quick lookup from text ID -> 1-based index & element
+    const textIndexMap = new Map<string, number>();
+    const textElementMap = new Map<string, TextElement>();
+    textElements.forEach((el, idx) => {
+      textIndexMap.set(el.id, idx + 1);
+      textElementMap.set(el.id, el);
+    });
 
     let content = `==================================================\n`;
     content += `🎮 GAME DESIGN DOCUMENT - ${project.title || '게임 기획 프로젝트'}\n`;
     content += `==================================================\n`;
     content += `최종 수정일: ${dateStr}\n`;
-    content += `총 요약: 전체 요소 ${project.elements.length}개 (기획 노트 ${textElements.length}개, 드로잉/스케치 ${pathElements.length}개)\n\n`;
+    content += `총 요약: 전체 요소 ${project.elements.length}개 (텍스트 메모 ${textElements.length}개, 선 연결 ${connections.length}개, 드로잉/스케치 ${pathElements.length}개)\n\n`;
 
-    // 1. 기획 노트 목록
+    // 1. 텍스트 메모 목록 (좌표 및 연결 여부 포함)
     content += `--------------------------------------------------\n`;
-    content += `📝 1. 기획 노트 및 아이디어 메모 (총 ${textElements.length}개)\n`;
+    content += `📝 1. 텍스트 메모 및 좌표 / 연결 정보 (총 ${textElements.length}개)\n`;
     content += `--------------------------------------------------\n\n`;
 
     if (textElements.length === 0) {
       content += `(캔버스에 작성된 텍스트 노트가 없습니다.)\n\n`;
     } else {
-      textElements.forEach((el: any, index) => {
+      textElements.forEach((el, index) => {
         const noteText = el.text || '(내용 없음)';
-        content += `[노트 #${index + 1}]\n`;
-        content += `위치: (x: ${Math.round(el.x)}, y: ${Math.round(el.y)})\n`;
-        content += `${noteText}\n`;
+        const { width, height } = getTextBoxSize(el);
+        const startX = Math.round(el.x);
+        const startY = Math.round(el.y);
+        const endX = Math.round(el.x + width);
+        const endY = Math.round(el.y + height);
+        const centerX = Math.round(el.x + width / 2);
+        const centerY = Math.round(el.y + height / 2);
+
+        const relatedConnections = connections.filter(
+          (c) => c.fromId === el.id || c.toId === el.id
+        );
+        const isConnected = relatedConnections.length > 0;
+
+        content += `[텍스트 #${index + 1}] (ID: ${el.id})\n`;
+        content += `- 좌표: (x: ${startX}, y: ${startY}) | 중심 좌표: (x: ${centerX}, y: ${centerY})\n`;
+        content += `- 영역: x: ${startX} ~ ${endX}, y: ${startY} ~ ${endY} (크기: ${width}x${height}px)\n`;
+        content += `- 연결 여부: ${isConnected ? `연결됨 (${relatedConnections.length}개)` : '연결 안 됨'}\n`;
+
+        if (isConnected) {
+          content += `- 연결된 대상:\n`;
+          relatedConnections.forEach((conn) => {
+            const partnerId = conn.fromId === el.id ? conn.toId : conn.fromId;
+            const partnerEl = textElementMap.get(partnerId);
+            const partnerNum = textIndexMap.get(partnerId);
+            if (partnerEl && partnerNum !== undefined) {
+              const pSize = getTextBoxSize(partnerEl);
+              const pCx = Math.round(partnerEl.x + pSize.width / 2);
+              const pCy = Math.round(partnerEl.y + pSize.height / 2);
+              content += `  · [텍스트 #${partnerNum}] "${getNotePreview(partnerEl.text)}" | 좌표: (x: ${Math.round(partnerEl.x)}, y: ${Math.round(partnerEl.y)}, 중심: ${pCx}, ${pCy})\n`;
+            } else {
+              content += `  · [알 수 없는 텍스트] (ID: ${partnerId})\n`;
+            }
+          });
+        }
+
+        content += `- 내용:\n${noteText}\n`;
         content += `--------------------------------------------------\n\n`;
       });
     }
@@ -98,24 +159,43 @@ export const exportProjectToText = (project: Project): boolean => {
       }
     }
 
-    // 3. 노트 간 연관 관계 (Connections)
-    const connections = project.connections || [];
+    // 3. 텍스트 간 선 연결 관계 (Connections)
     content += `--------------------------------------------------\n`;
-    content += `🔗 3. 노트 간 연관 관계 연결 (총 ${connections.length}개)\n`;
+    content += `🔗 3. 텍스트 간 선 연결 관계 (총 ${connections.length}개)\n`;
     content += `--------------------------------------------------\n\n`;
 
     if (connections.length === 0) {
-      content += `(연결된 연관 노트가 없습니다.)\n\n`;
+      content += `(선으로 연결된 텍스트가 없습니다.)\n\n`;
     } else {
       connections.forEach((conn, index) => {
-        const fromNote = textElements.find((e) => e.id === conn.fromId) as any;
-        const toNote = textElements.find((e) => e.id === conn.toId) as any;
-        const fromTitle = fromNote ? (fromNote.text || '').split('\n')[0].substring(0, 30) : '알 수 없는 노트';
-        const toTitle = toNote ? (toNote.text || '').split('\n')[0].substring(0, 30) : '알 수 없는 노트';
+        const fromNote = textElementMap.get(conn.fromId);
+        const toNote = textElementMap.get(conn.toId);
+        const fromNum = textIndexMap.get(conn.fromId);
+        const toNum = textIndexMap.get(conn.toId);
 
-        content += `[연관 관계 #${index + 1}]\n`;
-        content += `- 출발 노트: "${fromTitle}"\n`;
-        content += `- 연결 노트: "${toTitle}"\n\n`;
+        const fromLabel = fromNote && fromNum !== undefined
+          ? `[텍스트 #${fromNum}] "${getNotePreview(fromNote.text)}" (좌표: x: ${Math.round(fromNote.x)}, y: ${Math.round(fromNote.y)})`
+          : `알 수 없는 텍스트 (${conn.fromId})`;
+
+        const toLabel = toNote && toNum !== undefined
+          ? `[텍스트 #${toNum}] "${getNotePreview(toNote.text)}" (좌표: x: ${Math.round(toNote.x)}, y: ${Math.round(toNote.y)})`
+          : `알 수 없는 텍스트 (${conn.toId})`;
+
+        content += `[연결선 #${index + 1}]\n`;
+        content += `- 텍스트 A: ${fromLabel}\n`;
+        content += `- 텍스트 B: ${toLabel}\n`;
+        if (fromNote && toNote) {
+          const s1 = getTextBoxSize(fromNote);
+          const s2 = getTextBoxSize(toNote);
+          const dist = Math.round(
+            Math.hypot(
+              toNote.x + s2.width / 2 - (fromNote.x + s1.width / 2),
+              toNote.y + s2.height / 2 - (fromNote.y + s1.height / 2)
+            )
+          );
+          content += `- 두 텍스트 중심 간 거리: ${dist}px\n`;
+        }
+        content += `\n`;
       });
     }
 

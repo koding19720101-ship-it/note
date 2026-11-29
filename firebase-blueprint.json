@@ -27,6 +27,10 @@
           "type": "array",
           "description": "List of canvas elements (text, paths, shapes)"
         },
+        "connections": {
+          "type": "array",
+          "description": "List of connections between text elements"
+        },
         "camera": {
           "type": "map",
           "description": "Canvas pan and zoom state"

@@ -14,7 +14,9 @@ import {
   Grid, 
   Trash,
   Palette,
-  Minus
+  Minus,
+  LocateFixed,
+  Focus
 } from 'lucide-react';
 
 interface ToolbarProps {
@@ -46,6 +48,10 @@ interface ToolbarProps {
   onZoomIn: () => void;
   onZoomOut: () => void;
   onResetZoom: () => void;
+  connectionsCount?: number;
+  onFocusConnection?: () => void;
+  hasTextElements?: boolean;
+  onFocusAllTexts?: () => void;
   gridStyle: 'dots' | 'graph' | 'none';
   onToggleGrid: () => void;
   onClearCanvas: () => void;
@@ -104,12 +110,16 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   onZoomIn,
   onZoomOut,
   onResetZoom,
+  connectionsCount = 0,
+  onFocusConnection,
+  hasTextElements = false,
+  onFocusAllTexts,
   gridStyle,
   onToggleGrid,
   onClearCanvas,
 }) => {
   return (
-    <div className="fixed bottom-3 left-1/2 -translate-x-1/2 sm:bottom-auto sm:top-4 sm:right-20 sm:left-auto sm:translate-x-0 z-20 flex flex-col-reverse sm:flex-col items-center sm:items-end gap-2 max-w-[calc(100vw-1rem)] sm:max-w-none pointer-events-none">
+    <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-20 flex flex-col-reverse items-center gap-2 max-w-[calc(100vw-1rem)] pointer-events-none">
       {/* Main Tools Container */}
       <div id="canvas-toolbar" className="pointer-events-auto bg-slate-900/95 text-slate-100 p-1.5 sm:p-2 rounded-2xl shadow-2xl border border-slate-700/80 backdrop-blur-md flex items-center gap-1 sm:gap-1.5 max-w-full overflow-x-auto custom-scrollbar">
         {/* Hand / Move Tool */}
@@ -176,16 +186,31 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         <button
           onClick={() => onSelectTool('connect')}
           id="tool-connect-btn"
-          className={`p-2 sm:p-2.5 rounded-xl font-medium text-xs flex items-center gap-1.5 transition-all ${
+          className={`p-2 sm:p-2.5 rounded-xl font-medium text-xs flex items-center gap-1.5 transition-all flex-shrink-0 ${
             currentTool === 'connect'
               ? 'bg-indigo-600 text-white shadow-md shadow-indigo-900/40 ring-2 ring-indigo-400'
               : 'hover:bg-slate-800 text-slate-300 hover:text-white'
           }`}
-          title="노트 연결 툴 (클릭하여 노트 간 연관선 연결/취소)"
+          title="텍스트 연결 툴 (텍스트 2개를 차례로 눌러 선으로 연결)"
         >
           <Link2 className="w-4 h-4" />
-          <span className="hidden sm:inline">노트 연결</span>
+          <span className="hidden sm:inline">텍스트 연결</span>
         </button>
+
+        {/* Jump to Connected Two Texts */}
+        {connectionsCount > 0 && onFocusConnection && (
+          <button
+            onClick={onFocusConnection}
+            id="focus-connected-texts-btn"
+            className="p-2 sm:px-2.5 sm:py-2 rounded-xl font-semibold text-xs flex items-center gap-1.5 transition-all flex-shrink-0 bg-violet-600/90 hover:bg-violet-500 text-white shadow-md shadow-violet-950/40 border border-violet-400/50 active:scale-95"
+            title="연결된 두 텍스트가 있는 곳으로 화면 바로 이동"
+          >
+            <LocateFixed className="w-4 h-4 flex-shrink-0" />
+            <span className="hidden sm:inline whitespace-nowrap">
+              연결된 둘 보기{connectionsCount > 1 ? ` (${connectionsCount})` : ''}
+            </span>
+          </button>
+        )}
 
         <div className="w-px h-5 sm:h-6 bg-slate-700/80 mx-0.5 sm:mx-1 flex-shrink-0" />
 
@@ -237,6 +262,16 @@ export const Toolbar: React.FC<ToolbarProps> = ({
           >
             <ZoomIn className="w-3.5 h-3.5" />
           </button>
+          {hasTextElements && onFocusAllTexts && (
+            <button
+              onClick={onFocusAllTexts}
+              id="focus-all-texts-btn"
+              className="p-1 hover:bg-indigo-600/40 text-indigo-300 hover:text-white rounded transition-colors"
+              title="텍스트들이 있는 곳으로 화면 바로 이동"
+            >
+              <Focus className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
 
         {/* Grid Toggle */}
@@ -398,10 +433,10 @@ export const Toolbar: React.FC<ToolbarProps> = ({
 
       {/* Sub-toolbar for Connect Tool Guidance */}
       {currentTool === 'connect' && (
-        <div className="pointer-events-auto bg-slate-900/95 text-slate-100 px-3.5 py-2.5 rounded-2xl shadow-xl border border-indigo-500/60 backdrop-blur-md flex items-center gap-2.5 max-w-full overflow-x-auto custom-scrollbar animate-in fade-in slide-in-from-bottom-2 sm:slide-in-from-top-1 text-xs">
+        <div className="pointer-events-auto bg-slate-900/95 text-slate-100 px-3.5 py-2.5 rounded-2xl shadow-xl border border-indigo-500/60 backdrop-blur-md flex items-center gap-2.5 max-w-full overflow-x-auto custom-scrollbar animate-in fade-in slide-in-from-bottom-2 text-xs">
           <Link2 className="w-4 h-4 text-indigo-400 flex-shrink-0 animate-pulse" />
-          <span className="text-slate-200 font-medium">
-            첫 번째 노트를 클릭한 후, 연결할 두 번째 노트를 클릭하세요. <span className="text-slate-400">(다시 클릭 시 연결 취소)</span>
+          <span className="text-slate-200 font-medium whitespace-nowrap">
+            텍스트 2개를 차례로 누르면 선으로 연결됩니다. <span className="text-slate-400">(연결된 두 텍스트를 다시 누르거나 선 위 ✕ 클릭 시 해제)</span>
           </span>
         </div>
       )}
