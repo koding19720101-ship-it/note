@@ -20,6 +20,22 @@ import { exportCurrentViewAsSVG } from './utils/svgExport';
 import { Edit3, FolderKanban, Server, Download, Code2, Check, ChevronDown, FileDown, Image as VectorImageIcon } from 'lucide-react';
 
 export default function App() {
+  useEffect(() => {
+    const TARGET_TITLE = '게임 개발 기획 노트';
+    if (document.title !== TARGET_TITLE) {
+      document.title = TARGET_TITLE;
+    }
+    const titleEl = document.querySelector('title');
+    if (!titleEl) return;
+    const observer = new MutationObserver(() => {
+      if (document.title !== TARGET_TITLE) {
+        document.title = TARGET_TITLE;
+      }
+    });
+    observer.observe(titleEl, { childList: true, characterData: true, subtree: true });
+    return () => observer.disconnect();
+  }, []);
+
   const searchParams =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
   const isAuthBridgeMode = searchParams?.get('auth_bridge') === '1';
@@ -64,10 +80,6 @@ function MainWorkspace() {
   const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
   const [htmlCopied, setHtmlCopied] = useState(false);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    document.title = '게임 개발 기획 노트';
-  }, []);
 
   useEffect(() => {
     if (!isExportMenuOpen) return;
