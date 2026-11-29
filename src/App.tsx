@@ -22,18 +22,24 @@ import { Edit3, FolderKanban, Server, Download, Code2, Check, ChevronDown, FileD
 export default function App() {
   useEffect(() => {
     const TARGET_TITLE = '게임 개발 기획 노트';
-    if (document.title !== TARGET_TITLE) {
-      document.title = TARGET_TITLE;
-    }
-    const titleEl = document.querySelector('title');
-    if (!titleEl) return;
-    const observer = new MutationObserver(() => {
+    const enforceTitle = () => {
       if (document.title !== TARGET_TITLE) {
         document.title = TARGET_TITLE;
       }
-    });
-    observer.observe(titleEl, { childList: true, characterData: true, subtree: true });
-    return () => observer.disconnect();
+    };
+    enforceTitle();
+    const titleEl = document.querySelector('title');
+    const observer = titleEl ? new MutationObserver(enforceTitle) : null;
+    if (titleEl && observer) {
+      observer.observe(titleEl, { childList: true, characterData: true, subtree: true });
+    }
+    window.addEventListener('focus', enforceTitle);
+    document.addEventListener('visibilitychange', enforceTitle);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('focus', enforceTitle);
+      document.removeEventListener('visibilitychange', enforceTitle);
+    };
   }, []);
 
   const searchParams =
