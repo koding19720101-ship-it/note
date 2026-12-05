@@ -57,8 +57,10 @@ service cloud.firestore {
     }
 
     function hasProjectAccess(projectId) {
-      return projectExists(projectId)
-        && (isProjectOwner(projectDoc(projectId).data) || isProjectCollaborator(projectDoc(projectId).data));
+      let project = get(/databases/$(database)/documents/projects/$(projectId));
+      return isSignedIn()
+        && project != null
+        && (isProjectOwner(project.data) || isProjectCollaborator(project.data));
     }
 
     function isValidProject(data, projectId) {
@@ -95,11 +97,12 @@ service cloud.firestore {
     }
 
     function isValidCursor(data, cursorUid) {
-      return data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'x', 'y', 'color', 'updatedAt'])
+      return data.keys().hasAll(['uid', 'displayName', 'x', 'y', 'color', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'x', 'y', 'color', 'updatedAt'])
         && data.uid == cursorUid
         && data.displayName is string && data.displayName.size() > 0 && data.displayName.size() <= 120
-        && data.email is string && data.email.size() > 0 && data.email.size() <= 254
-        && (data.photoURL == null || (data.photoURL is string && data.photoURL.size() <= 1024))
+        && (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 254))
+        && (!('photoURL' in data) || data.photoURL == null || (data.photoURL is string && data.photoURL.size() <= 1024))
         && data.x is number
         && data.y is number
         && data.color is string && data.color.size() > 0 && data.color.size() <= 32

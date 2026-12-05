@@ -504,12 +504,15 @@ export const leaveSharedProject = async (
 export const subscribeToProjectCursors = (
   projectId: string,
   myUid: string,
-  onCursors: (cursors: CollaboratorCursor[]) => void
+  onCursors: (cursors: CollaboratorCursor[]) => void,
+  onError?: (err: Error) => void
 ): (() => void) => {
-  const CURSOR_LIVE_MS = 60_000;
-  const INITIAL_MAX_AGE_MS = 5 * 60_000;
-  const latestMap = new Map<string, { cursor: CollaboratorCursor; seenAt: number }>();
-  let isInitialSnapshot = true;
+  const CURSOR_LIVE_MS = 90_000;
+  const INITIAL_MAX_AGE_MS = 30 * 60_000;
+  const latestMap = new Map<
+    string,
+    { cursor: CollaboratorCursor; rawUpdatedAt: number; seenAt: number }
+  >();
 
   const emitActive = () => {
     const now = Date.now();
@@ -531,67 +534,60 @@ export const subscribeToProjectCursors = (
     cursorsQuery,
     (snapshot) => {
       const now = Date.now();
+      const presentIds = new Set<string>();
 
-      if (isInitialSnapshot) {
-        isInitialSnapshot = false;
-        latestMap.clear();
-        snapshot.forEach((docSnap) => {
-          const d = docSnap.data();
-          const uid = d.uid || docSnap.id;
-          if (uid === myUid) return;
-          if (typeof d.x === 'number' && typeof d.y === 'number') {
-            const rawUpdatedAt = typeof d.updatedAt === 'number' ? d.updatedAt : now;
-            if (Math.abs(now - rawUpdatedAt) <= INITIAL_MAX_AGE_MS) {
-              latestMap.set(docSnap.id, {
-                cursor: {
-                  uid,
-                  displayName: d.displayName || '공동 작업자',
-                  email: d.email || '',
-                  photoURL: d.photoURL ?? null,
-                  x: d.x,
-                  y: d.y,
-                  color: d.color || getCollaboratorColor(uid),
-                  updatedAt: rawUpdatedAt,
-                },
-                seenAt: now,
-              });
-            }
-          }
+      snapshot.forEach((docSnap) => {
+        presentIds.add(docSnap.id);
+        const d = docSnap.data();
+        const uid = typeof d.uid === 'string' && d.uid ? d.uid : docSnap.id;
+        if (uid === myUid) return;
+        if (typeof d.x !== 'number' || typeof d.y !== 'number') return;
+
+        const rawUpdatedAt = typeof d.updatedAt === 'number' ? d.updatedAt : now;
+        const prev = latestMap.get(docSnap.id);
+
+        if (!prev && Math.abs(now - rawUpdatedAt) > INITIAL_MAX_AGE_MS) {
+          return;
+        }
+
+        const hasMovedOrUpdated =
+          !prev ||
+          prev.rawUpdatedAt !== rawUpdatedAt ||
+          prev.cursor.x !== d.x ||
+          prev.cursor.y !== d.y;
+
+        latestMap.set(docSnap.id, {
+          cursor: {
+            uid,
+            displayName: d.displayName || '공동 작업자',
+            email: d.email || '',
+            photoURL: d.photoURL ?? null,
+            x: d.x,
+            y: d.y,
+            color: d.color || getCollaboratorColor(uid),
+            updatedAt: rawUpdatedAt,
+          },
+          rawUpdatedAt,
+          seenAt: hasMovedOrUpdated ? now : prev.seenAt,
         });
-      } else {
-        snapshot.docChanges().forEach((change) => {
-          const docSnap = change.doc;
-          if (change.type === 'removed') {
-            latestMap.delete(docSnap.id);
-            return;
-          }
-          const d = docSnap.data();
-          const uid = d.uid || docSnap.id;
-          if (uid === myUid) return;
-          if (typeof d.x === 'number' && typeof d.y === 'number') {
-            latestMap.set(docSnap.id, {
-              cursor: {
-                uid,
-                displayName: d.displayName || '공동 작업자',
-                email: d.email || '',
-                photoURL: d.photoURL ?? null,
-                x: d.x,
-                y: d.y,
-                color: d.color || getCollaboratorColor(uid),
-                updatedAt: typeof d.updatedAt === 'number' ? d.updatedAt : now,
-              },
-              seenAt: now,
-            });
-          }
-        });
-      }
+      });
+
+      Array.from(latestMap.keys()).forEach((docId) => {
+        if (!presentIds.has(docId)) {
+          latestMap.delete(docId);
+        }
+      });
 
       emitActive();
     },
-    () => {
-      // Permission denied can briefly occur if user was kicked from the project
+    (err) => {
       latestMap.clear();
       onCursors([]);
+      try {
+        handleFirestoreError(err, OperationType.LIST, `projects/${projectId}/cursors`);
+      } catch (wrapped: any) {
+        onError?.(wrapped);
+      }
     }
   );
 
@@ -607,28 +603,42 @@ export const publishCursorPosition = async (
   projectId: string,
   user: AppUser,
   x: number,
-  y: number
+  y: number,
+  onError?: (err: Error) => void
 ): Promise<void> => {
-  if (user.provider !== 'firebase' || !user.email) return;
+  if (user.provider !== 'firebase' || !user.uid) return;
   if (!Number.isFinite(x) || !Number.isFinite(y)) return;
 
   const cursorRef = doc(db, 'projects', projectId, 'cursors', user.uid);
-  const rawName = (user.displayName || user.email.split('@')[0] || '공동 작업자').trim();
+  const cleanEmail = user.email ? user.email.trim().toLowerCase().slice(0, 254) : '';
+  const rawName = (
+    user.displayName ||
+    (cleanEmail ? cleanEmail.split('@')[0] : '') ||
+    '공동 작업자'
+  ).trim();
   const displayName = (rawName || '공동 작업자').slice(0, 120);
 
   try {
     await setDoc(cursorRef, {
       uid: user.uid,
       displayName,
-      email: user.email.trim().toLowerCase().slice(0, 254),
+      email: cleanEmail || null,
       photoURL: user.photoURL ? user.photoURL.slice(0, 1024) : null,
       x: Math.round(x * 100) / 100,
       y: Math.round(y * 100) / 100,
       color: getCollaboratorColor(user.uid),
       updatedAt: Date.now(),
     });
-  } catch {
-    // Ignore transient cursor write errors (e.g., kicked mid-move)
+  } catch (err) {
+    try {
+      handleFirestoreError(
+        err,
+        OperationType.WRITE,
+        `projects/${projectId}/cursors/${user.uid}`
+      );
+    } catch (wrapped: any) {
+      onError?.(wrapped);
+    }
   }
 };
 

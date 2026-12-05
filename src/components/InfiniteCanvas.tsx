@@ -393,6 +393,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     }
 
     const world = screenToWorld(e.clientX, e.clientY);
+    onPointerWorldMove?.(world);
 
     if (currentTool === 'pen') {
       setIsMouseDown(true);
@@ -635,6 +636,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       id="canvas-viewport"
       className={`relative w-full h-screen overflow-hidden bg-white select-none touch-none ${getCursorClass()}`}
       onWheel={handleWheel}
+      onPointerEnter={(e) => onPointerWorldMove?.(screenToWorld(e.clientX, e.clientY))}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
@@ -1023,7 +1025,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                 top: `${cursor.y}px`,
                 transform: `scale(${1 / camera.zoom})`,
                 transformOrigin: '0 0',
-                transition: 'left 90ms linear, top 90ms linear',
+                transition: 'left 220ms linear, top 220ms linear',
               }}
             >
               <svg
@@ -1071,7 +1073,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         const vh = screenSize.height || window.innerHeight;
         const sx = cursor.x * camera.zoom + camera.x;
         const sy = cursor.y * camera.zoom + camera.y;
-        const isOffScreen = sx < 16 || sx > vw - 16 || sy < 56 || sy > vh - 76;
+        const minVisibleX = isSidebarOpen && vw >= 1024 ? 332 : 16;
+        const isOffScreen = sx < minVisibleX || sx > vw - 16 || sy < 56 || sy > vh - 76;
         if (!isOffScreen) return null;
 
         const padLeft = isSidebarOpen && vw >= 1024 ? 380 : 76;

@@ -202,6 +202,8 @@ function MainWorkspace() {
   const lastCursorSentAtRef = useRef<number>(0);
   const lastCursorPosRef = useRef<Point | null>(null);
   const cursorTrailTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeCursorSessionRef = useRef<string | null>(null);
+  const cursorClearTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const cameraSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -240,11 +242,14 @@ function MainWorkspace() {
     checkRedirectResult();
     const unsubFirebase = onAuthStateChanged(auth, (currentUser) => {
       if (currentUser) {
+        const providerEmail = currentUser.providerData?.find((p) => p.email)?.email || null;
+        const providerName = currentUser.providerData?.find((p) => p.displayName)?.displayName || null;
+        const providerPhoto = currentUser.providerData?.find((p) => p.photoURL)?.photoURL || null;
         setFirebaseUser({
           uid: currentUser.uid,
-          email: currentUser.email,
-          displayName: currentUser.displayName,
-          photoURL: currentUser.photoURL,
+          email: currentUser.email || providerEmail,
+          displayName: currentUser.displayName || providerName,
+          photoURL: currentUser.photoURL || providerPhoto,
           provider: 'firebase',
         });
       } else {
@@ -448,12 +453,21 @@ function MainWorkspace() {
     const projectId = activeProject?.id;
     const uid = user?.uid;
     if (!isActiveProjectCollaborative || !projectId || !uid || !user) {
+      activeCursorSessionRef.current = null;
+      lastCursorPosRef.current = null;
       setRemoteCursors([]);
       return;
     }
 
+    const sessionKey = `${projectId}:${uid}`;
+    activeCursorSessionRef.current = sessionKey;
+    if (cursorClearTimersRef.current[sessionKey]) {
+      clearTimeout(cursorClearTimersRef.current[sessionKey]);
+      delete cursorClearTimersRef.current[sessionKey];
+    }
+    lastCursorPosRef.current = null;
+
     const publishPresence = () => {
-      if (document.visibilityState === 'hidden') return;
       const proj = projectsRef.current.find((p) => p.id === projectId);
       const cam = proj?.camera || { x: 0, y: 0, zoom: 1 };
       const pos = lastCursorPosRef.current || {
@@ -472,22 +486,40 @@ function MainWorkspace() {
     publishPresence();
     const heartbeatInterval = window.setInterval(publishPresence, 20_000);
 
+    const handleResumePresence = () => {
+      if (document.visibilityState !== 'hidden') {
+        publishPresence();
+      }
+    };
     const handleBeforeUnload = () => {
       clearCursorPosition(projectId, uid);
     };
+    document.addEventListener('visibilitychange', handleResumePresence);
+    window.addEventListener('focus', handleResumePresence);
     window.addEventListener('beforeunload', handleBeforeUnload);
     window.addEventListener('pagehide', handleBeforeUnload);
 
     return () => {
       unsub();
       window.clearInterval(heartbeatInterval);
+      document.removeEventListener('visibilitychange', handleResumePresence);
+      window.removeEventListener('focus', handleResumePresence);
       window.removeEventListener('beforeunload', handleBeforeUnload);
       window.removeEventListener('pagehide', handleBeforeUnload);
       if (cursorTrailTimerRef.current) {
         clearTimeout(cursorTrailTimerRef.current);
         cursorTrailTimerRef.current = null;
       }
-      clearCursorPosition(projectId, uid);
+      if (activeCursorSessionRef.current === sessionKey) {
+        activeCursorSessionRef.current = null;
+      }
+      // Delay cleanup slightly so React StrictMode double-mount does not delete the live cursor
+      cursorClearTimersRef.current[sessionKey] = setTimeout(() => {
+        delete cursorClearTimersRef.current[sessionKey];
+        if (activeCursorSessionRef.current !== sessionKey) {
+          clearCursorPosition(projectId, uid);
+        }
+      }, 150);
     };
   }, [isActiveProjectCollaborative, activeProject?.id, user?.uid]);
 
@@ -505,7 +537,7 @@ function MainWorkspace() {
       const elapsed = now - lastCursorSentAtRef.current;
       lastCursorPosRef.current = pos;
 
-      if (elapsed >= 180) {
+      if (elapsed >= 280) {
         lastCursorSentAtRef.current = now;
         if (cursorTrailTimerRef.current) {
           clearTimeout(cursorTrailTimerRef.current);
@@ -524,7 +556,7 @@ function MainWorkspace() {
               lastCursorPosRef.current.y
             );
           }
-        }, Math.max(40, 180 - elapsed));
+        }, Math.max(50, 280 - elapsed));
       }
     },
     [isActiveProjectCollaborative, activeProject?.id, user]
