@@ -13,6 +13,7 @@ import {
   FlipVertical2,
   RotateCw,
 } from 'lucide-react';
+import { Minimap } from './Minimap';
 
 interface RectBox {
   x: number;
@@ -2075,6 +2076,18 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
           </button>
         );
       })}
+
+      {/* Interactive Canvas Minimap */}
+      <Minimap
+        elements={elements}
+        connections={connections}
+        camera={camera}
+        cardSizes={cardSizes}
+        screenSize={screenSize}
+        remoteCursors={remoteCursors}
+        isSidebarOpen={isSidebarOpen}
+        onUpdateCamera={onUpdateCamera}
+      />
     </div>
   );
 };
