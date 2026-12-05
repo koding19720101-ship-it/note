@@ -462,7 +462,8 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         <div className="pointer-events-auto bg-slate-900/95 text-slate-100 px-3.5 py-2.5 rounded-2xl shadow-xl border border-indigo-500/60 backdrop-blur-md flex items-center gap-2.5 max-w-full overflow-x-auto custom-scrollbar animate-in fade-in slide-in-from-bottom-2 text-xs">
           <LassoSelect className="w-4 h-4 text-indigo-400 flex-shrink-0" />
           <span className="text-slate-200 font-medium whitespace-nowrap">
-            원하는 드로잉과 메모를 올가미로 감싸 선택하세요. <span className="text-slate-400">(선택 영역 드래그로 이동 · 복제 · Delete 삭제)</span>
+            원하는 드로잉과 메모를 올가미로 감싸 선택하세요.{' '}
+            <span className="text-slate-400">(모서리·변 드래그로 모양/크기 조절 · 회전 · 좌우/상하 반전 · 복제 · Delete)</span>
           </span>
         </div>
       )}

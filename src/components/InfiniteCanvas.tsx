@@ -1,6 +1,18 @@
 import React, { useRef, useState, useEffect, useCallback, useMemo } from 'react';
 import { CanvasElement, Camera, ToolType, PathElement, TextElement, Point, NoteConnection, CollaboratorCursor } from '../types';
-import { Trash2, Move, Edit2, GripHorizontal, Link2, X, LocateFixed, Copy } from 'lucide-react';
+import {
+  Trash2,
+  Move,
+  Edit2,
+  GripHorizontal,
+  Link2,
+  X,
+  LocateFixed,
+  Copy,
+  FlipHorizontal2,
+  FlipVertical2,
+  RotateCw,
+} from 'lucide-react';
 
 interface RectBox {
   x: number;
@@ -109,6 +121,71 @@ const distToSegment = (p: Point, a: Point, b: Point): number => {
   return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
 };
 
+type TransformHandleMode =
+  | 'move'
+  | 'rotate'
+  | 'nw'
+  | 'n'
+  | 'ne'
+  | 'e'
+  | 'se'
+  | 's'
+  | 'sw'
+  | 'w';
+
+interface ContentBounds {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  width: number;
+  height: number;
+  cx: number;
+  cy: number;
+}
+
+interface LassoTransformState {
+  mode: TransformHandleMode;
+  startPointer: Point;
+  startBounds: ContentBounds;
+  dx: number;
+  dy: number;
+  scaleX: number;
+  scaleY: number;
+  anchor: Point;
+  rotateRad: number;
+  startAngle: number;
+  pivot: Point;
+}
+
+const transformPointWithState = (p: Point, t: LassoTransformState | null): Point => {
+  if (!t) return p;
+  if (t.mode === 'move') {
+    return { x: p.x + t.dx, y: p.y + t.dy };
+  }
+  if (t.mode === 'rotate') {
+    const cos = Math.cos(t.rotateRad);
+    const sin = Math.sin(t.rotateRad);
+    const rx = p.x - t.pivot.x;
+    const ry = p.y - t.pivot.y;
+    return {
+      x: t.pivot.x + rx * cos - ry * sin,
+      y: t.pivot.y + rx * sin + ry * cos,
+    };
+  }
+  return {
+    x: t.anchor.x + (p.x - t.anchor.x) * t.scaleX,
+    y: t.anchor.y + (p.y - t.anchor.y) * t.scaleY,
+  };
+};
+
+const safeSignedSpan = (val: number, minMag = 6): number => {
+  if (Math.abs(val) < minMag) {
+    return val >= 0 ? minMag : -minMag;
+  }
+  return val;
+};
+
 interface InfiniteCanvasProps {
   elements: CanvasElement[];
   connections?: NoteConnection[];
@@ -183,13 +260,12 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   const [cardSizes, setCardSizes] = useState<Record<string, { width: number; height: number }>>({});
   const cardElementsRef = useRef<Record<string, HTMLDivElement | null>>({});
 
-  // Lasso selection state
+  // Lasso selection & transform state
   const [lassoPoints, setLassoPoints] = useState<Point[]>([]);
   const [isDrawingLasso, setIsDrawingLasso] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [isDraggingSelection, setIsDraggingSelection] = useState(false);
-  const [selectionDragStart, setSelectionDragStart] = useState<Point>({ x: 0, y: 0 });
-  const [selectionDragDelta, setSelectionDragDelta] = useState<Point>({ x: 0, y: 0 });
+  const [lassoTransform, setLassoTransform] = useState<LassoTransformState | null>(null);
+  const isDraggingSelection = lassoTransform !== null;
 
   // Measure actual rendered sizes of text cards so connection lines attach cleanly to edges
   useEffect(() => {
@@ -233,8 +309,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       setLassoPoints([]);
       setIsDrawingLasso(false);
       setSelectedIds([]);
-      setIsDraggingSelection(false);
-      setSelectionDragDelta({ x: 0, y: 0 });
+      setLassoTransform(null);
     } else {
       setEditingTextId(null);
     }
@@ -275,14 +350,118 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     };
   }, []);
 
-  // Delete or duplicate currently selected lasso elements
+  // Helper: get rectangle geometry for a text element
+  const getCardRect = useCallback(
+    (el: TextElement, delta: Point = { x: 0, y: 0 }) => {
+      const measured = cardSizes[el.id];
+      const width = measured?.width || el.width || 260;
+      const height = measured?.height || el.height || 110;
+      const x = el.x + delta.x;
+      const y = el.y + delta.y;
+      return { x, y, width, height, cx: x + width / 2, cy: y + height / 2 };
+    },
+    [cardSizes]
+  );
+
+  // Raw content bounding box of selected lasso elements (before active transform)
+  const rawSelectionBounds = useMemo((): ContentBounds | null => {
+    if (currentTool !== 'lasso' || selectedIds.length === 0) return null;
+    const selectedSet = new Set(selectedIds);
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+
+    elements.forEach((el) => {
+      if (!selectedSet.has(el.id)) return;
+      if (el.type === 'text') {
+        const r = getCardRect(el);
+        minX = Math.min(minX, r.x);
+        minY = Math.min(minY, r.y);
+        maxX = Math.max(maxX, r.x + r.width);
+        maxY = Math.max(maxY, r.y + r.height);
+      } else if (el.type === 'path' && el.points.length > 0) {
+        el.points.forEach((p) => {
+          minX = Math.min(minX, p.x);
+          minY = Math.min(minY, p.y);
+          maxX = Math.max(maxX, p.x);
+          maxY = Math.max(maxY, p.y);
+        });
+      }
+    });
+
+    if (minX === Infinity) return null;
+    let width = maxX - minX;
+    let height = maxY - minY;
+    if (width < 16) {
+      const midX = (minX + maxX) / 2;
+      minX = midX - 8;
+      maxX = midX + 8;
+      width = 16;
+    }
+    if (height < 16) {
+      const midY = (minY + maxY) / 2;
+      minY = midY - 8;
+      maxY = midY + 8;
+      height = 16;
+    }
+    return {
+      minX,
+      minY,
+      maxX,
+      maxY,
+      width,
+      height,
+      cx: (minX + maxX) / 2,
+      cy: (minY + maxY) / 2,
+    };
+  }, [currentTool, selectedIds, elements, getCardRect]);
+
+  // Helper: apply current transform state to a single text element's rect/size
+  const getTransformedCardGeometry = useCallback(
+    (el: TextElement, t: LassoTransformState | null) => {
+      const base = getCardRect(el);
+      if (!t) return base;
+      if (t.mode === 'move') {
+        return {
+          ...base,
+          x: base.x + t.dx,
+          y: base.y + t.dy,
+          cx: base.cx + t.dx,
+          cy: base.cy + t.dy,
+        };
+      }
+      if (t.mode === 'rotate') {
+        const nextCenter = transformPointWithState({ x: base.cx, y: base.cy }, t);
+        return {
+          ...base,
+          x: nextCenter.x - base.width / 2,
+          y: nextCenter.y - base.height / 2,
+          cx: nextCenter.x,
+          cy: nextCenter.y,
+        };
+      }
+      const nextCenter = transformPointWithState({ x: base.cx, y: base.cy }, t);
+      const nextWidth = Math.max(120, Math.round(base.width * Math.abs(t.scaleX)));
+      return {
+        x: nextCenter.x - nextWidth / 2,
+        y: nextCenter.y - base.height / 2,
+        width: nextWidth,
+        height: base.height,
+        cx: nextCenter.x,
+        cy: nextCenter.y,
+      };
+    },
+    [getCardRect]
+  );
+
+  // Delete, duplicate, flip, or rotate currently selected lasso elements
   const handleDeleteSelected = useCallback(() => {
     if (selectedIds.length === 0) return;
     const selectedSet = new Set(selectedIds);
     onUpdateElements(elements.filter((el) => !selectedSet.has(el.id)));
     setSelectedIds([]);
-    setIsDraggingSelection(false);
-    setSelectionDragDelta({ x: 0, y: 0 });
+    setLassoTransform(null);
   }, [selectedIds, elements, onUpdateElements]);
 
   const handleDuplicateSelected = useCallback(() => {
@@ -320,6 +499,65 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     }
   }, [selectedIds, elements, onUpdateElements]);
 
+  const handleFlipSelected = useCallback(
+    (axis: 'horizontal' | 'vertical') => {
+      if (!rawSelectionBounds || selectedIds.length === 0) return;
+      const selectedSet = new Set(selectedIds);
+      const { cx, cy } = rawSelectionBounds;
+
+      const updated = elements.map((el) => {
+        if (!selectedSet.has(el.id)) return el;
+        if (el.type === 'path') {
+          return {
+            ...el,
+            points: el.points.map((p) =>
+              axis === 'horizontal'
+                ? { x: 2 * cx - p.x, y: p.y }
+                : { x: p.x, y: 2 * cy - p.y }
+            ),
+          };
+        }
+        const rect = getCardRect(el);
+        if (axis === 'horizontal') {
+          return { ...el, x: 2 * cx - (rect.x + rect.width) };
+        }
+        return { ...el, y: 2 * cy - (rect.y + rect.height) };
+      });
+
+      onUpdateElements(updated);
+    },
+    [rawSelectionBounds, selectedIds, elements, getCardRect, onUpdateElements]
+  );
+
+  const handleRotateSelected90 = useCallback(() => {
+    if (!rawSelectionBounds || selectedIds.length === 0) return;
+    const selectedSet = new Set(selectedIds);
+    const { cx, cy } = rawSelectionBounds;
+
+    const updated = elements.map((el) => {
+      if (!selectedSet.has(el.id)) return el;
+      if (el.type === 'path') {
+        return {
+          ...el,
+          points: el.points.map((p) => ({
+            x: cx - (p.y - cy),
+            y: cy + (p.x - cx),
+          })),
+        };
+      }
+      const rect = getCardRect(el);
+      const nextCx = cx - (rect.cy - cy);
+      const nextCy = cy + (rect.cx - cx);
+      return {
+        ...el,
+        x: nextCx - rect.width / 2,
+        y: nextCy - rect.height / 2,
+      };
+    });
+
+    onUpdateElements(updated);
+  }, [rawSelectionBounds, selectedIds, elements, getCardRect, onUpdateElements]);
+
   // Track spacebar for quick panning & Escape / Delete / Ctrl+D for lasso selection
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -334,8 +572,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         setSelectedIds([]);
         setLassoPoints([]);
         setIsDrawingLasso(false);
-        setIsDraggingSelection(false);
-        setSelectionDragDelta({ x: 0, y: 0 });
+        setLassoTransform(null);
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && currentTool === 'lasso' && selectedIds.length > 0) {
         e.preventDefault();
         handleDeleteSelected();
@@ -499,16 +736,16 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       }
     }
 
-    // 2. Render Saved Pen Path Elements (with live lasso drag offset & selection highlight)
+    // 2. Render Saved Pen Path Elements (with live lasso transform & selection highlight)
     const selectedSet = new Set(selectedIds);
-    const dx = isDraggingSelection ? selectionDragDelta.x : 0;
-    const dy = isDraggingSelection ? selectionDragDelta.y : 0;
 
     elements.forEach((el) => {
       if (el.type === 'path' && el.points.length > 0) {
         const isSelected = selectedSet.has(el.id);
-        const ox = isSelected ? dx : 0;
-        const oy = isSelected ? dy : 0;
+        const pts =
+          isSelected && lassoTransform
+            ? el.points.map((p) => transformPointWithState(p, lassoTransform))
+            : el.points;
 
         if (isSelected) {
           ctx.beginPath();
@@ -516,11 +753,11 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
           ctx.lineWidth = el.strokeWidth + 8 / camera.zoom;
           ctx.lineCap = 'round';
           ctx.lineJoin = 'round';
-          ctx.moveTo(el.points[0].x + ox, el.points[0].y + oy);
-          for (let i = 1; i < el.points.length; i++) {
-            const p1 = el.points[i - 1];
-            const p2 = el.points[i];
-            ctx.quadraticCurveTo(p1.x + ox, p1.y + oy, (p1.x + p2.x) / 2 + ox, (p1.y + p2.y) / 2 + oy);
+          ctx.moveTo(pts[0].x, pts[0].y);
+          for (let i = 1; i < pts.length; i++) {
+            const p1 = pts[i - 1];
+            const p2 = pts[i];
+            ctx.quadraticCurveTo(p1.x, p1.y, (p1.x + p2.x) / 2, (p1.y + p2.y) / 2);
           }
           ctx.stroke();
         }
@@ -531,13 +768,13 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
 
-        ctx.moveTo(el.points[0].x + ox, el.points[0].y + oy);
-        for (let i = 1; i < el.points.length; i++) {
-          const p1 = el.points[i - 1];
-          const p2 = el.points[i];
-          const midX = (p1.x + p2.x) / 2 + ox;
-          const midY = (p1.y + p2.y) / 2 + oy;
-          ctx.quadraticCurveTo(p1.x + ox, p1.y + oy, midX, midY);
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i++) {
+          const p1 = pts[i - 1];
+          const p2 = pts[i];
+          const midX = (p1.x + p2.x) / 2;
+          const midY = (p1.y + p2.y) / 2;
+          ctx.quadraticCurveTo(p1.x, p1.y, midX, midY);
         }
         ctx.stroke();
       }
@@ -606,8 +843,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     eraserCursorPos,
     eraserSize,
     selectedIds,
-    isDraggingSelection,
-    selectionDragDelta,
+    lassoTransform,
     isDrawingLasso,
     lassoPoints,
   ]);
@@ -628,58 +864,82 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     onUpdateCamera({ x: newX, y: newY, zoom: newZoom });
   };
 
-  // Helper: get rectangle geometry for a text element
-  const getCardRect = useCallback(
-    (el: TextElement, delta: Point = { x: 0, y: 0 }) => {
-      const measured = cardSizes[el.id];
-      const width = measured?.width || el.width || 260;
-      const height = measured?.height || el.height || 110;
-      const x = el.x + delta.x;
-      const y = el.y + delta.y;
-      return { x, y, width, height, cx: x + width / 2, cy: y + height / 2 };
-    },
-    [cardSizes]
-  );
-
-  // Combined bounding box for currently selected lasso elements
+  // Visual bounding box (padded) for currently selected lasso elements
   const selectionBounds = useMemo(() => {
-    if (currentTool !== 'lasso' || selectedIds.length === 0) return null;
-    const selectedSet = new Set(selectedIds);
-    const dx = isDraggingSelection ? selectionDragDelta.x : 0;
-    const dy = isDraggingSelection ? selectionDragDelta.y : 0;
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-
-    elements.forEach((el) => {
-      if (!selectedSet.has(el.id)) return;
-      if (el.type === 'text') {
-        const r = getCardRect(el, { x: dx, y: dy });
-        minX = Math.min(minX, r.x);
-        minY = Math.min(minY, r.y);
-        maxX = Math.max(maxX, r.x + r.width);
-        maxY = Math.max(maxY, r.y + r.height);
-      } else if (el.type === 'path' && el.points.length > 0) {
-        const halfStroke = Math.max(4, el.strokeWidth / 2);
-        el.points.forEach((p) => {
-          minX = Math.min(minX, p.x + dx - halfStroke);
-          minY = Math.min(minY, p.y + dy - halfStroke);
-          maxX = Math.max(maxX, p.x + dx + halfStroke);
-          maxY = Math.max(maxY, p.y + dy + halfStroke);
-        });
-      }
-    });
-
-    if (minX === Infinity) return null;
+    if (currentTool !== 'lasso' || !rawSelectionBounds) return null;
     const pad = 10 / Math.max(0.5, camera.zoom);
+
+    if (!lassoTransform || lassoTransform.mode === 'rotate') {
+      return {
+        x: rawSelectionBounds.minX - pad,
+        y: rawSelectionBounds.minY - pad,
+        width: rawSelectionBounds.width + pad * 2,
+        height: rawSelectionBounds.height + pad * 2,
+      };
+    }
+
+    if (lassoTransform.mode === 'move') {
+      return {
+        x: rawSelectionBounds.minX + lassoTransform.dx - pad,
+        y: rawSelectionBounds.minY + lassoTransform.dy - pad,
+        width: rawSelectionBounds.width + pad * 2,
+        height: rawSelectionBounds.height + pad * 2,
+      };
+    }
+
+    const sb = lassoTransform.startBounds;
+    const p1 = transformPointWithState({ x: sb.minX, y: sb.minY }, lassoTransform);
+    const p2 = transformPointWithState({ x: sb.maxX, y: sb.maxY }, lassoTransform);
+    const minX = Math.min(p1.x, p2.x);
+    const maxX = Math.max(p1.x, p2.x);
+    const minY = Math.min(p1.y, p2.y);
+    const maxY = Math.max(p1.y, p2.y);
     return {
       x: minX - pad,
       y: minY - pad,
-      width: Math.max(24, maxX - minX + pad * 2),
-      height: Math.max(24, maxY - minY + pad * 2),
+      width: Math.max(16, maxX - minX) + pad * 2,
+      height: Math.max(16, maxY - minY) + pad * 2,
     };
-  }, [currentTool, selectedIds, elements, getCardRect, isDraggingSelection, selectionDragDelta, camera.zoom]);
+  }, [currentTool, rawSelectionBounds, lassoTransform, camera.zoom]);
+
+  const startLassoTransform = useCallback(
+    (mode: TransformHandleMode, world: Point, pointerId?: number) => {
+      if (!rawSelectionBounds) return;
+      if (pointerId !== undefined && containerRef.current) {
+        try {
+          containerRef.current.setPointerCapture(pointerId);
+        } catch {}
+      }
+      const sb = rawSelectionBounds;
+      const anchorMap: Record<TransformHandleMode, Point> = {
+        move: { x: sb.cx, y: sb.cy },
+        rotate: { x: sb.cx, y: sb.cy },
+        nw: { x: sb.maxX, y: sb.maxY },
+        n: { x: sb.cx, y: sb.maxY },
+        ne: { x: sb.minX, y: sb.maxY },
+        e: { x: sb.minX, y: sb.cy },
+        se: { x: sb.minX, y: sb.minY },
+        s: { x: sb.cx, y: sb.minY },
+        sw: { x: sb.maxX, y: sb.minY },
+        w: { x: sb.maxX, y: sb.cy },
+      };
+      const startAngle = Math.atan2(world.y - sb.cy, world.x - sb.cx);
+      setLassoTransform({
+        mode,
+        startPointer: world,
+        startBounds: sb,
+        dx: 0,
+        dy: 0,
+        scaleX: 1,
+        scaleY: 1,
+        anchor: anchorMap[mode],
+        rotateRad: 0,
+        startAngle,
+        pivot: { x: sb.cx, y: sb.cy },
+      });
+    },
+    [rawSelectionBounds]
+  );
 
   // Handle Pointer Down
   const handlePointerDown = (e: React.PointerEvent) => {
@@ -699,11 +959,10 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
 
     if (currentTool === 'lasso') {
       if (selectionBounds && isPointInRect(world, selectionBounds)) {
-        setIsDraggingSelection(true);
-        setSelectionDragStart(world);
-        setSelectionDragDelta({ x: 0, y: 0 });
+        startLassoTransform('move', world);
       } else {
         setSelectedIds([]);
+        setLassoTransform(null);
         setIsDrawingLasso(true);
         setLassoPoints([world]);
       }
@@ -753,10 +1012,53 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     }
 
     if (currentTool === 'lasso') {
-      if (isDraggingSelection) {
-        setSelectionDragDelta({
-          x: world.x - selectionDragStart.x,
-          y: world.y - selectionDragStart.y,
+      if (lassoTransform) {
+        setLassoTransform((prev) => {
+          if (!prev) return null;
+          const dx = world.x - prev.startPointer.x;
+          const dy = world.y - prev.startPointer.y;
+          const sb = prev.startBounds;
+
+          if (prev.mode === 'move') {
+            return { ...prev, dx, dy };
+          }
+
+          if (prev.mode === 'rotate') {
+            const currAngle = Math.atan2(world.y - prev.pivot.y, world.x - prev.pivot.x);
+            let deltaAngle = currAngle - prev.startAngle;
+            while (deltaAngle > Math.PI) deltaAngle -= Math.PI * 2;
+            while (deltaAngle < -Math.PI) deltaAngle += Math.PI * 2;
+            if (e.shiftKey) {
+              const snapStep = Math.PI / 12;
+              deltaAngle = Math.round(deltaAngle / snapStep) * snapStep;
+            }
+            return { ...prev, rotateRad: deltaAngle };
+          }
+
+          let scaleX = 1;
+          let scaleY = 1;
+
+          if (prev.mode === 'e') {
+            scaleX = safeSignedSpan(sb.width + dx) / sb.width;
+          } else if (prev.mode === 'w') {
+            scaleX = safeSignedSpan(sb.width - dx) / sb.width;
+          } else if (prev.mode === 's') {
+            scaleY = safeSignedSpan(sb.height + dy) / sb.height;
+          } else if (prev.mode === 'n') {
+            scaleY = safeSignedSpan(sb.height - dy) / sb.height;
+          } else {
+            const newW = prev.mode.includes('e') ? sb.width + dx : sb.width - dx;
+            const newH = prev.mode.includes('s') ? sb.height + dy : sb.height - dy;
+            scaleX = safeSignedSpan(newW) / sb.width;
+            scaleY = safeSignedSpan(newH) / sb.height;
+            if (e.shiftKey) {
+              const uniform = Math.max(Math.abs(scaleX), Math.abs(scaleY));
+              scaleX = scaleX < 0 ? -uniform : uniform;
+              scaleY = scaleY < 0 ? -uniform : uniform;
+            }
+          }
+
+          return { ...prev, scaleX, scaleY };
         });
         return;
       }
@@ -822,25 +1124,37 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     }
 
     if (currentTool === 'lasso') {
-      if (isDraggingSelection) {
-        if (Math.hypot(selectionDragDelta.x, selectionDragDelta.y) > 0.5) {
+      if (lassoTransform) {
+        const hasChange =
+          (lassoTransform.mode === 'move' &&
+            Math.hypot(lassoTransform.dx, lassoTransform.dy) > 0.5) ||
+          (lassoTransform.mode === 'rotate' && Math.abs(lassoTransform.rotateRad) > 0.002) ||
+          (lassoTransform.mode !== 'move' &&
+            lassoTransform.mode !== 'rotate' &&
+            (Math.abs(lassoTransform.scaleX - 1) > 0.002 ||
+              Math.abs(lassoTransform.scaleY - 1) > 0.002));
+
+        if (hasChange) {
           const selectedSet = new Set(selectedIds);
-          const dx = selectionDragDelta.x;
-          const dy = selectionDragDelta.y;
           const updated = elements.map((el) => {
             if (!selectedSet.has(el.id)) return el;
             if (el.type === 'text') {
-              return { ...el, x: el.x + dx, y: el.y + dy };
+              const nextGeom = getTransformedCardGeometry(el, lassoTransform);
+              return {
+                ...el,
+                x: nextGeom.x,
+                y: nextGeom.y,
+                width: nextGeom.width,
+              };
             }
             return {
               ...el,
-              points: el.points.map((p) => ({ x: p.x + dx, y: p.y + dy })),
+              points: el.points.map((p) => transformPointWithState(p, lassoTransform)),
             };
           });
           onUpdateElements(updated);
         }
-        setIsDraggingSelection(false);
-        setSelectionDragDelta({ x: 0, y: 0 });
+        setLassoTransform(null);
       } else if (isDrawingLasso) {
         let minLx = Infinity;
         let minLy = Infinity;
@@ -923,9 +1237,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       if (selectedIds.includes(id)) {
         e.stopPropagation();
         const world = screenToWorld(e.clientX, e.clientY);
-        setIsDraggingSelection(true);
-        setSelectionDragStart(world);
-        setSelectionDragDelta({ x: 0, y: 0 });
+        startLassoTransform('move', world, e.pointerId);
       }
       // If not selected yet, let pointerdown bubble to #canvas-viewport so lasso can start anywhere
       return;
@@ -1107,16 +1419,14 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             const toEl = elements.find((e) => e.id === conn.toId && e.type === 'text') as TextElement | undefined;
             if (!fromEl || !toEl) return null;
 
-            const fromDelta =
-              isDraggingSelection && selectedIds.includes(fromEl.id)
-                ? selectionDragDelta
-                : { x: 0, y: 0 };
-            const toDelta =
-              isDraggingSelection && selectedIds.includes(toEl.id)
-                ? selectionDragDelta
-                : { x: 0, y: 0 };
-            const r1 = getCardRect(fromEl, fromDelta);
-            const r2 = getCardRect(toEl, toDelta);
+            const r1 = getTransformedCardGeometry(
+              fromEl,
+              lassoTransform && selectedIds.includes(fromEl.id) ? lassoTransform : null
+            );
+            const r2 = getTransformedCardGeometry(
+              toEl,
+              lassoTransform && selectedIds.includes(toEl.id) ? lassoTransform : null
+            );
             const p1 = getEdgeAnchor(r1, { x: r2.cx, y: r2.cy });
             const p2 = getEdgeAnchor(r2, { x: r1.cx, y: r1.cy });
 
@@ -1276,8 +1586,10 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             );
           const hasConnection = connections.some((c) => c.fromId === el.id || c.toId === el.id);
           const isLassoSelected = currentTool === 'lasso' && selectedIds.includes(el.id);
-          const cardDx = isDraggingSelection && isLassoSelected ? selectionDragDelta.x : 0;
-          const cardDy = isDraggingSelection && isLassoSelected ? selectionDragDelta.y : 0;
+          const liveCardGeom =
+            isLassoSelected && lassoTransform
+              ? getTransformedCardGeometry(el, lassoTransform)
+              : null;
 
           return (
             <div
@@ -1309,9 +1621,9 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                   : ''
               }`}
               style={{
-                left: `${el.x + cardDx}px`,
-                top: `${el.y + cardDy}px`,
-                width: el.width ? `${el.width}px` : '260px',
+                left: `${liveCardGeom ? liveCardGeom.x : el.x}px`,
+                top: `${liveCardGeom ? liveCardGeom.y : el.y}px`,
+                width: `${liveCardGeom ? liveCardGeom.width : el.width || 260}px`,
                 backgroundColor: el.bgColor || '#fef08a',
                 borderColor: el.bgColor === '#ffffff' ? '#e2e8f0' : 'rgba(0,0,0,0.08)',
                 color: el.color || '#1e293b',
@@ -1447,80 +1759,210 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
           );
         })}
 
-        {/* Lasso Selection Bounding Box & Action Controls */}
-        {currentTool === 'lasso' && selectionBounds && selectedIds.length > 0 && (
-          <div
-            id="lasso-selection-box"
-            className="absolute pointer-events-none z-20 rounded-xl border-2 border-dashed border-indigo-500 bg-indigo-500/[0.04]"
-            style={{
-              left: `${selectionBounds.x}px`,
-              top: `${selectionBounds.y}px`,
-              width: `${selectionBounds.width}px`,
-              height: `${selectionBounds.height}px`,
-            }}
-          >
-            {/* Corner Handles */}
-            <span className="absolute -top-1 -left-1 w-2.5 h-2.5 rounded-sm bg-white border-2 border-indigo-500" />
-            <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-sm bg-white border-2 border-indigo-500" />
-            <span className="absolute -bottom-1 -left-1 w-2.5 h-2.5 rounded-sm bg-white border-2 border-indigo-500" />
-            <span className="absolute -bottom-1 -right-1 w-2.5 h-2.5 rounded-sm bg-white border-2 border-indigo-500" />
+        {/* Lasso Selection Bounding Box, Resize/Rotate Handles & Action Controls */}
+        {currentTool === 'lasso' && selectionBounds && selectedIds.length > 0 && (() => {
+          const invZoom = 1 / camera.zoom;
+          const rotateDeg =
+            lassoTransform?.mode === 'rotate'
+              ? (lassoTransform.rotateRad * 180) / Math.PI
+              : 0;
+          const handleConfigs: {
+            mode: 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
+            left: string;
+            top: string;
+            cursor: string;
+            title: string;
+          }[] = [
+            { mode: 'nw', left: '0%', top: '0%', cursor: 'nwse-resize', title: '좌상단 크기 조절 (Shift: 비율 유지)' },
+            { mode: 'n', left: '50%', top: '0%', cursor: 'ns-resize', title: '위쪽 높이 조절' },
+            { mode: 'ne', left: '100%', top: '0%', cursor: 'nesw-resize', title: '우상단 크기 조절 (Shift: 비율 유지)' },
+            { mode: 'e', left: '100%', top: '50%', cursor: 'ew-resize', title: '오른쪽 너비 조절' },
+            { mode: 'se', left: '100%', top: '100%', cursor: 'nwse-resize', title: '우하단 크기 조절 (Shift: 비율 유지)' },
+            { mode: 's', left: '50%', top: '100%', cursor: 'ns-resize', title: '아래쪽 높이 조절' },
+            { mode: 'sw', left: '0%', top: '100%', cursor: 'nesw-resize', title: '좌하단 크기 조절 (Shift: 비율 유지)' },
+            { mode: 'w', left: '0%', top: '50%', cursor: 'ew-resize', title: '왼쪽 너비 조절' },
+          ];
 
-            {/* Floating Action Bar Above Selection */}
+          return (
             <div
-              className="absolute left-0 pointer-events-auto flex items-center gap-1 bg-slate-900/95 text-slate-100 px-2 py-1 rounded-xl shadow-xl border border-indigo-500/60 backdrop-blur-md whitespace-nowrap"
+              id="lasso-selection-box"
+              className="absolute pointer-events-none z-20 rounded-xl border-2 border-dashed border-indigo-500 bg-indigo-500/[0.04]"
               style={{
-                top: `${-10 / camera.zoom}px`,
-                transform: `translateY(-100%) scale(${1 / camera.zoom})`,
-                transformOrigin: 'top left',
+                left: `${selectionBounds.x}px`,
+                top: `${selectionBounds.y}px`,
+                width: `${selectionBounds.width}px`,
+                height: `${selectionBounds.height}px`,
+                transform: rotateDeg !== 0 ? `rotate(${rotateDeg}deg)` : undefined,
+                transformOrigin: 'center center',
               }}
-              onPointerDown={(e) => e.stopPropagation()}
             >
-              <span className="text-[11px] font-bold text-indigo-300 px-1.5 flex items-center gap-1">
-                <Move className="w-3 h-3" />
-                {selectedIds.length}개 선택
-              </span>
-              <div className="w-px h-4 bg-slate-700" />
+              {/* Top-Center Rotation Stem & Knob */}
+              <div
+                className="absolute left-1/2 pointer-events-none bg-indigo-500"
+                style={{
+                  top: `${-24 * invZoom}px`,
+                  height: `${24 * invZoom}px`,
+                  width: `${1.5 * invZoom}px`,
+                  transform: 'translateX(-50%)',
+                }}
+              />
               <button
                 type="button"
-                id="lasso-duplicate-btn"
-                onClick={(e) => {
+                id="lasso-rotate-handle"
+                aria-label="선택 영역 회전"
+                title="드래그하여 자유 회전 (Shift: 15° 단위 회전)"
+                onPointerDown={(e) => {
                   e.stopPropagation();
-                  handleDuplicateSelected();
+                  const world = screenToWorld(e.clientX, e.clientY);
+                  startLassoTransform('rotate', world, e.pointerId);
                 }}
-                className="px-2 py-1 rounded-lg hover:bg-indigo-600/30 text-indigo-200 hover:text-white text-[11px] font-semibold flex items-center gap-1 transition-colors"
-                title="선택 항목 복제 (Ctrl+D)"
-              >
-                <Copy className="w-3.5 h-3.5" />
-                <span>복제</span>
-              </button>
-              <button
-                type="button"
-                id="lasso-delete-btn"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleDeleteSelected();
+                style={{
+                  left: '50%',
+                  top: `${-26 * invZoom}px`,
+                  transform: `translate(-50%, -50%) scale(${invZoom})`,
                 }}
-                className="px-2 py-1 rounded-lg hover:bg-rose-600/30 text-rose-300 hover:text-rose-200 text-[11px] font-semibold flex items-center gap-1 transition-colors"
-                title="선택 항목 삭제 (Delete)"
+                className="absolute pointer-events-auto w-6 h-6 rounded-full bg-white hover:bg-indigo-50 border-2 border-indigo-600 text-indigo-600 shadow-md flex items-center justify-center cursor-grab active:cursor-grabbing transition-colors"
               >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>삭제</span>
+                <RotateCw className="w-3 h-3" />
               </button>
-              <button
-                type="button"
-                id="lasso-clear-btn"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setSelectedIds([]);
-                }}
-                className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition-colors"
-                title="선택 해제 (Esc)"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
+
+              {lassoTransform?.mode === 'rotate' && (
+                <div
+                  style={{
+                    left: '50%',
+                    top: `${-50 * invZoom}px`,
+                    transform: `translate(-50%, -100%) scale(${invZoom})`,
+                    transformOrigin: 'bottom center',
+                  }}
+                  className="absolute pointer-events-none px-2 py-0.5 rounded-md bg-slate-900/95 text-white text-[11px] font-bold border border-indigo-400/60 shadow-lg whitespace-nowrap"
+                >
+                  {Math.round(rotateDeg)}°
+                </div>
+              )}
+
+              {/* 8 Resize / Stretch / Flip-across Handles */}
+              {handleConfigs.map((h) => (
+                <div
+                  key={h.mode}
+                  id={`lasso-handle-${h.mode}`}
+                  data-handle={h.mode}
+                  title={h.title}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    const world = screenToWorld(e.clientX, e.clientY);
+                    startLassoTransform(h.mode, world, e.pointerId);
+                  }}
+                  style={{
+                    left: h.left,
+                    top: h.top,
+                    cursor: h.cursor,
+                    transform: `translate(-50%, -50%) scale(${invZoom})`,
+                  }}
+                  className="absolute pointer-events-auto w-3.5 h-3.5 rounded-sm bg-white hover:bg-indigo-100 border-2 border-indigo-600 shadow-sm transition-colors"
+                />
+              ))}
+
+              {/* Floating Action Bar Above Selection (hidden while actively dragging a handle) */}
+              {!lassoTransform && (
+                <div
+                  className="absolute left-0 pointer-events-auto"
+                  style={{
+                    top: `${-46 * invZoom}px`,
+                    transform: `scale(${invZoom})`,
+                    transformOrigin: '0 0',
+                  }}
+                  onPointerDown={(e) => e.stopPropagation()}
+                >
+                  <div className="-translate-y-full flex items-center gap-0.5 bg-slate-900/95 text-slate-100 px-2 py-1 rounded-xl shadow-xl border border-indigo-500/60 backdrop-blur-md whitespace-nowrap">
+                    <span className="text-[11px] font-bold text-indigo-300 px-1.5 flex items-center gap-1">
+                      <Move className="w-3 h-3" />
+                      {selectedIds.length}개 선택
+                    </span>
+                    <div className="w-px h-4 bg-slate-700 mx-0.5" />
+                    <button
+                      type="button"
+                      id="lasso-flip-x-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleFlipSelected('horizontal');
+                      }}
+                      className="px-2 py-1 rounded-lg hover:bg-indigo-600/30 text-indigo-200 hover:text-white text-[11px] font-semibold flex items-center gap-1 transition-colors"
+                      title="좌우 반전"
+                    >
+                      <FlipHorizontal2 className="w-3.5 h-3.5" />
+                      <span>좌우 반전</span>
+                    </button>
+                    <button
+                      type="button"
+                      id="lasso-flip-y-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleFlipSelected('vertical');
+                      }}
+                      className="px-2 py-1 rounded-lg hover:bg-indigo-600/30 text-indigo-200 hover:text-white text-[11px] font-semibold flex items-center gap-1 transition-colors"
+                      title="상하 반전"
+                    >
+                      <FlipVertical2 className="w-3.5 h-3.5" />
+                      <span>상하 반전</span>
+                    </button>
+                    <button
+                      type="button"
+                      id="lasso-rotate-90-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleRotateSelected90();
+                      }}
+                      className="px-2 py-1 rounded-lg hover:bg-indigo-600/30 text-indigo-200 hover:text-white text-[11px] font-semibold flex items-center gap-1 transition-colors"
+                      title="시계 방향 90° 회전"
+                    >
+                      <RotateCw className="w-3.5 h-3.5" />
+                      <span>90°</span>
+                    </button>
+                    <div className="w-px h-4 bg-slate-700 mx-0.5" />
+                    <button
+                      type="button"
+                      id="lasso-duplicate-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDuplicateSelected();
+                      }}
+                      className="px-2 py-1 rounded-lg hover:bg-indigo-600/30 text-indigo-200 hover:text-white text-[11px] font-semibold flex items-center gap-1 transition-colors"
+                      title="선택 항목 복제 (Ctrl+D)"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>복제</span>
+                    </button>
+                    <button
+                      type="button"
+                      id="lasso-delete-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDeleteSelected();
+                      }}
+                      className="px-2 py-1 rounded-lg hover:bg-rose-600/30 text-rose-300 hover:text-rose-200 text-[11px] font-semibold flex items-center gap-1 transition-colors"
+                      title="선택 항목 삭제 (Delete)"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>삭제</span>
+                    </button>
+                    <button
+                      type="button"
+                      id="lasso-clear-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedIds([]);
+                      }}
+                      className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition-colors"
+                      title="선택 해제 (Esc)"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* Remote Collaborator Live Mouse Cursors */}
         {remoteCursors.map((cursor) => {
