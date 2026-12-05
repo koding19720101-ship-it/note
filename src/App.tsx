@@ -25,6 +25,7 @@ import {
   fetchCloudProjects,
   saveProjectToCloud,
   deleteProjectFromCloud,
+  isKnownCloudProject,
 } from './utils/storage';
 import {
   subscribeToUserProjects,
@@ -934,6 +935,7 @@ function MainWorkspace() {
       if (cameraSaveTimerRef.current) clearTimeout(cameraSaveTimerRef.current);
       const projId = activeProject.id;
       cameraSaveTimerRef.current = setTimeout(() => {
+        if (!isKnownCloudProject(projId)) return;
         updateDoc(doc(db, 'projects', projId), { camera: newCamera }).catch(() => {});
       }, 1200);
     }

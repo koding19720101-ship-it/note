@@ -142,7 +142,7 @@ service cloud.firestore {
     }
 
     match /projects/{projectId} {
-      allow get: if isSignedIn() && (
+      allow get: if isSignedIn() && isValidId(projectId) && (
         resource == null
         || isProjectOwner(existing())
         || isProjectCollaborator(existing())
@@ -155,58 +155,60 @@ service cloud.firestore {
       );
 
       allow create: if isSignedIn()
+        && isValidId(projectId)
         && incoming().userId == request.auth.uid
         && isValidProject(incoming(), projectId);
 
-      allow update: if isSignedIn() && (
-        (
+      allow update: if isSignedIn()
+        && resource != null
+        && isValidId(projectId)
+        && isValidProject(incoming(), projectId)
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && (
           isProjectOwner(existing())
-          && incoming().id == existing().id
-          && incoming().userId == existing().userId
-          && incoming().createdAt == existing().createdAt
-          && isValidProject(incoming(), projectId)
-        )
-        || (
-          isProjectInvitee(existing())
-          && incoming().diff(existing()).affectedKeys().hasOnly(['collaboratorUids', 'collaboratorProfiles', 'invitedEmails', 'updatedAt'])
-          && incoming().collaboratorUids is list
-          && incoming().collaboratorUids.size() <= 20
-          && (request.auth.uid in incoming().collaboratorUids)
-          && (
-            (('collaboratorUids' in existing())
-              && incoming().collaboratorUids.hasAll(existing().collaboratorUids)
-              && incoming().collaboratorUids.size() <= existing().collaboratorUids.size() + 1)
-            || (!('collaboratorUids' in existing()) && incoming().collaboratorUids.size() == 1)
+          || (
+            isProjectInvitee(existing())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['collaboratorUids', 'collaboratorProfiles', 'invitedEmails', 'updatedAt'])
+            && incoming().collaboratorUids is list
+            && incoming().collaboratorUids.size() <= 20
+            && (request.auth.uid in incoming().collaboratorUids)
+            && (
+              (('collaboratorUids' in existing())
+                && incoming().collaboratorUids.hasAll(existing().collaboratorUids)
+                && incoming().collaboratorUids.size() <= existing().collaboratorUids.size() + 1)
+              || (!('collaboratorUids' in existing()) && incoming().collaboratorUids.size() == 1)
+            )
+            && incoming().invitedEmails is list
+            && !(userEmailLower() in incoming().invitedEmails)
+            && existing().invitedEmails.hasAll(incoming().invitedEmails)
+            && incoming().invitedEmails.size() == existing().invitedEmails.size() - 1
+            && incoming().collaboratorProfiles is list
+            && incoming().collaboratorProfiles.size() <= 20
+            && (!('collaboratorProfiles' in existing()) || incoming().collaboratorProfiles.size() >= existing().collaboratorProfiles.size())
+            && incoming().updatedAt is number
           )
-          && incoming().invitedEmails is list
-          && !(userEmailLower() in incoming().invitedEmails)
-          && existing().invitedEmails.hasAll(incoming().invitedEmails)
-          && incoming().invitedEmails.size() == existing().invitedEmails.size() - 1
-          && incoming().collaboratorProfiles is list
-          && incoming().collaboratorProfiles.size() <= 20
-          && (!('collaboratorProfiles' in existing()) || incoming().collaboratorProfiles.size() >= existing().collaboratorProfiles.size())
-          && incoming().updatedAt is number
-        )
-        || (
-          isProjectCollaborator(existing())
-          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'elements', 'connections', 'updatedAt'])
-          && incoming().title is string && incoming().title.size() > 0 && incoming().title.size() <= 200
-          && incoming().elements is list && incoming().elements.size() <= 5000
-          && (!('connections' in incoming()) || (incoming().connections is list && incoming().connections.size() <= 2000))
-          && incoming().updatedAt is number
-        )
-        || (
-          isProjectCollaborator(existing())
-          && incoming().diff(existing()).affectedKeys().hasOnly(['collaboratorUids', 'collaboratorProfiles', 'updatedAt'])
-          && incoming().collaboratorUids is list
-          && !(request.auth.uid in incoming().collaboratorUids)
-          && existing().collaboratorUids.hasAll(incoming().collaboratorUids)
-          && (!('collaboratorProfiles' in incoming()) || incoming().collaboratorProfiles is list)
-          && incoming().updatedAt is number
-        )
-      );
+          || (
+            isProjectCollaborator(existing())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'elements', 'connections', 'updatedAt'])
+            && incoming().title is string && incoming().title.size() > 0 && incoming().title.size() <= 200
+            && incoming().elements is list && incoming().elements.size() <= 5000
+            && (!('connections' in incoming()) || (incoming().connections is list && incoming().connections.size() <= 2000))
+            && incoming().updatedAt is number
+          )
+          || (
+            isProjectCollaborator(existing())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['collaboratorUids', 'collaboratorProfiles', 'updatedAt'])
+            && incoming().collaboratorUids is list
+            && !(request.auth.uid in incoming().collaboratorUids)
+            && existing().collaboratorUids.hasAll(incoming().collaboratorUids)
+            && (!('collaboratorProfiles' in incoming()) || incoming().collaboratorProfiles is list)
+            && incoming().updatedAt is number
+          )
+        );
 
-      allow delete: if isSignedIn() && (resource == null || isProjectOwner(existing()));
+      allow delete: if isSignedIn() && isValidId(projectId) && (resource == null || isProjectOwner(existing()));
 
       match /cursors/{cursorUid} {
         allow get, list: if hasProjectAccess(projectId);

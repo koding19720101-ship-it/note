@@ -23,6 +23,7 @@ import {
 import {
   buildOwnerFirestorePayload,
   handleFirestoreError,
+  markCloudProjectKnown,
   normalizeProjectFromDoc,
   OperationType,
 } from './storage';
@@ -88,7 +89,9 @@ export const ensureOwnerProjectInCloud = async (
   const snap = await getDoc(projectRef);
   if (!snap.exists()) {
     await setDoc(projectRef, buildOwnerFirestorePayload(project, ownerUser));
+    markCloudProjectKnown(project.id);
   } else {
+    markCloudProjectKnown(project.id);
     const data = snap.data();
     if (data.userId !== ownerUser.uid) {
       throw new Error('프로젝트 소유자만 공동 작업자를 초대할 수 있습니다.');

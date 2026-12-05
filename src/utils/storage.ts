@@ -5,6 +5,7 @@ import {
   doc,
   setDoc,
   updateDoc,
+  getDoc,
   getDocs,
   deleteDoc,
   collection,
@@ -15,6 +16,18 @@ import {
 import { fetchServerProjects, saveServerProject, deleteServerProject } from './serverAuth';
 
 const LOCAL_STORAGE_KEY = 'game_planning_notes_projects';
+const knownCloudProjectIds = new Set<string>();
+
+export const markCloudProjectKnown = (projectId: string) => {
+  if (projectId) knownCloudProjectIds.add(projectId);
+};
+
+export const unmarkCloudProjectKnown = (projectId: string) => {
+  if (projectId) knownCloudProjectIds.delete(projectId);
+};
+
+export const isKnownCloudProject = (projectId: string) =>
+  Boolean(projectId && knownCloudProjectIds.has(projectId));
 
 export enum OperationType {
   CREATE = 'create',
@@ -68,36 +81,42 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-export const normalizeProjectFromDoc = (id: string, data: Record<string, any>): Project => ({
-  id,
-  userId: data.userId,
-  ownerEmail: data.ownerEmail ?? null,
-  ownerName: data.ownerName ?? null,
-  title: data.title || '제목 없음',
-  elements: Array.isArray(data.elements) ? data.elements : [],
-  connections: Array.isArray(data.connections) ? data.connections : [],
-  camera: data.camera || { x: 0, y: 0, zoom: 1 },
-  invitedEmails: Array.isArray(data.invitedEmails) ? data.invitedEmails : [],
-  collaboratorUids: Array.isArray(data.collaboratorUids) ? data.collaboratorUids : [],
-  collaboratorProfiles: Array.isArray(data.collaboratorProfiles) ? data.collaboratorProfiles : [],
-  createdAt: typeof data.createdAt === 'number' ? data.createdAt : Date.now(),
-  updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : Date.now(),
-});
+export const normalizeProjectFromDoc = (id: string, data: Record<string, any>): Project => {
+  markCloudProjectKnown(id);
+  return {
+    id,
+    userId: data.userId,
+    ownerEmail: data.ownerEmail ?? null,
+    ownerName: data.ownerName ?? null,
+    title: data.title || '제목 없음',
+    elements: Array.isArray(data.elements) ? data.elements : [],
+    connections: Array.isArray(data.connections) ? data.connections : [],
+    camera: data.camera || { x: 0, y: 0, zoom: 1 },
+    invitedEmails: Array.isArray(data.invitedEmails) ? data.invitedEmails : [],
+    collaboratorUids: Array.isArray(data.collaboratorUids) ? data.collaboratorUids : [],
+    collaboratorProfiles: Array.isArray(data.collaboratorProfiles) ? data.collaboratorProfiles : [],
+    createdAt: typeof data.createdAt === 'number' ? data.createdAt : Date.now(),
+    updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : Date.now(),
+  };
+};
 
 export const buildOwnerFirestorePayload = (project: Project, user: AppUser) => {
   const now = Date.now();
+  const safeTitle = (project.title && project.title.trim() ? project.title : '제목 없음').slice(0, 200);
+  const rawEmail = project.ownerEmail ?? user.email ?? null;
+  const rawName = project.ownerName ?? user.displayName ?? null;
   return {
     id: project.id,
-    userId: project.userId || user.uid,
-    ownerEmail: project.ownerEmail ?? user.email ?? null,
-    ownerName: project.ownerName ?? user.displayName ?? null,
-    title: (project.title || '제목 없음').slice(0, 200),
-    elements: project.elements || [],
-    connections: project.connections || [],
+    userId: user.uid,
+    ownerEmail: typeof rawEmail === 'string' ? rawEmail.slice(0, 254) : null,
+    ownerName: typeof rawName === 'string' ? rawName.slice(0, 120) : null,
+    title: safeTitle,
+    elements: (project.elements || []).slice(0, 5000),
+    connections: (project.connections || []).slice(0, 2000),
     camera: project.camera || { x: 0, y: 0, zoom: 1 },
-    invitedEmails: project.invitedEmails || [],
-    collaboratorUids: project.collaboratorUids || [],
-    collaboratorProfiles: project.collaboratorProfiles || [],
+    invitedEmails: (project.invitedEmails || []).slice(0, 20),
+    collaboratorUids: (project.collaboratorUids || []).slice(0, 20),
+    collaboratorProfiles: (project.collaboratorProfiles || []).slice(0, 20),
     createdAt: typeof project.createdAt === 'number' ? project.createdAt : now,
     updatedAt: typeof project.updatedAt === 'number' ? project.updatedAt : now,
   };
@@ -201,41 +220,93 @@ export const saveProjectToCloud = async (project: Project, user: AppUser) => {
 
   const path = `projects/${project.id}`;
   const projectRef = doc(db, 'projects', project.id);
+  const safeTitle = (project.title && project.title.trim() ? project.title : '제목 없음').slice(0, 200);
+  const safeElements = (project.elements || []).slice(0, 5000);
+  const safeConnections = (project.connections || []).slice(0, 2000);
   const isCollaboratorEdit = Boolean(project.userId && project.userId !== user.uid);
 
   if (isCollaboratorEdit) {
     try {
       await updateDoc(projectRef, {
-        title: (project.title || '제목 없음').slice(0, 200),
-        elements: project.elements || [],
-        connections: project.connections || [],
+        title: safeTitle,
+        elements: safeElements,
+        connections: safeConnections,
         updatedAt: Date.now(),
       });
+      markCloudProjectKnown(project.id);
     } catch (e) {
       handleFirestoreError(e, OperationType.UPDATE, path);
     }
     return;
   }
 
+  if (!isKnownCloudProject(project.id)) {
+    let existsInCloud = false;
+    let remoteOwnerUid: string | null = null;
+    try {
+      const existingSnap = await getDoc(projectRef);
+      existsInCloud = existingSnap.exists();
+      if (existsInCloud) {
+        remoteOwnerUid = existingSnap.data()?.userId ?? null;
+        markCloudProjectKnown(project.id);
+      }
+    } catch (getErr) {
+      handleFirestoreError(getErr, OperationType.GET, path);
+    }
+
+    if (!existsInCloud) {
+      try {
+        await setDoc(projectRef, buildOwnerFirestorePayload(project, user));
+        markCloudProjectKnown(project.id);
+      } catch (createErr) {
+        handleFirestoreError(createErr, OperationType.CREATE, path);
+      }
+      return;
+    }
+
+    if (remoteOwnerUid && remoteOwnerUid !== user.uid) {
+      try {
+        await updateDoc(projectRef, {
+          title: safeTitle,
+          elements: safeElements,
+          connections: safeConnections,
+          updatedAt: Date.now(),
+        });
+      } catch (collabErr) {
+        handleFirestoreError(collabErr, OperationType.UPDATE, path);
+      }
+      return;
+    }
+  }
+
   try {
-    // Use targeted updateDoc first so routine canvas saves never clobber concurrent
+    // Use targeted updateDoc so routine canvas saves never clobber concurrent
     // collaboratorUids / collaboratorProfiles / invitedEmails updates.
     await updateDoc(projectRef, {
-      title: (project.title || '제목 없음').slice(0, 200),
-      elements: project.elements || [],
-      connections: project.connections || [],
+      title: safeTitle,
+      elements: safeElements,
+      connections: safeConnections,
       camera: project.camera || { x: 0, y: 0, zoom: 1 },
       updatedAt: typeof project.updatedAt === 'number' ? project.updatedAt : Date.now(),
     });
   } catch (err: any) {
-    if (err?.code === 'not-found') {
+    const isMissingDoc =
+      err?.code === 'not-found' ||
+      (err?.code === 'permission-denied' &&
+        (await getDoc(projectRef)
+          .then((snap) => !snap.exists())
+          .catch(() => false)));
+
+    if (isMissingDoc) {
+      unmarkCloudProjectKnown(project.id);
       try {
         await setDoc(projectRef, buildOwnerFirestorePayload(project, user));
+        markCloudProjectKnown(project.id);
       } catch (createErr) {
         handleFirestoreError(createErr, OperationType.CREATE, path);
       }
     } else {
-      handleFirestoreError(err, OperationType.WRITE, path);
+      handleFirestoreError(err, OperationType.UPDATE, path);
     }
   }
 };
@@ -250,6 +321,7 @@ export const deleteProjectFromCloud = async (projectId: string, user?: AppUser |
   try {
     const projectRef = doc(db, 'projects', projectId);
     await deleteDoc(projectRef);
+    unmarkCloudProjectKnown(projectId);
   } catch (e) {
     handleFirestoreError(e, OperationType.DELETE, path);
   }
