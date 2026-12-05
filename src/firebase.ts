@@ -14,6 +14,9 @@ import {
   collection, 
   doc, 
   setDoc, 
+  updateDoc,
+  arrayUnion,
+  arrayRemove,
   getDocs, 
   getDoc, 
   getDocFromServer,
@@ -21,6 +24,7 @@ import {
   query, 
   where, 
   orderBy, 
+  limit,
   onSnapshot 
 } from 'firebase/firestore';
 
@@ -139,12 +143,16 @@ export {
   collection, 
   doc, 
   setDoc, 
+  updateDoc,
+  arrayUnion,
+  arrayRemove,
   getDocs, 
   getDoc, 
   deleteDoc, 
   query, 
   where, 
   orderBy, 
+  limit,
   onSnapshot 
 };
 export type { User };

@@ -1,23 +1,60 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Project, CanvasElement, Camera, ToolType, NoteConnection, AppUser } from './types';
+import {
+  Project,
+  CanvasElement,
+  Camera,
+  ToolType,
+  NoteConnection,
+  AppUser,
+  ProjectInvite,
+  CollaboratorCursor,
+  CollaboratorProfile,
+  Point,
+} from './types';
 import { Sidebar } from './components/Sidebar';
 import { Toolbar } from './components/Toolbar';
 import { InfiniteCanvas } from './components/InfiniteCanvas';
 import { MCPModal } from './components/MCPModal';
 import { AuthBridgePage } from './components/AuthBridgePage';
-import { auth, onAuthStateChanged, checkRedirectResult } from './firebase';
+import { auth, db, doc, updateDoc, onAuthStateChanged, checkRedirectResult } from './firebase';
 import { onServerAuthChange } from './utils/serverAuth';
-import { 
-  createNewProject, 
-  getLocalProjects, 
-  saveLocalProjects, 
-  fetchCloudProjects, 
-  saveProjectToCloud, 
-  deleteProjectFromCloud 
+import {
+  createNewProject,
+  getLocalProjects,
+  saveLocalProjects,
+  fetchCloudProjects,
+  saveProjectToCloud,
+  deleteProjectFromCloud,
 } from './utils/storage';
+import {
+  subscribeToUserProjects,
+  subscribeToIncomingInvites,
+  inviteCollaboratorByEmail,
+  cancelPendingInvite,
+  kickCollaborator,
+  acceptProjectInvite,
+  declineProjectInvite,
+  leaveSharedProject,
+  subscribeToProjectCursors,
+  publishCursorPosition,
+  clearCursorPosition,
+} from './utils/collaboration';
 import { exportNoteAsHTML, copyNoteHTMLToClipboard } from './utils/htmlExport';
 import { exportCurrentViewAsSVG } from './utils/svgExport';
-import { Edit3, FolderKanban, Server, Download, Code2, Check, ChevronDown, FileDown, Image as VectorImageIcon } from 'lucide-react';
+import {
+  Edit3,
+  FolderKanban,
+  Server,
+  Download,
+  Code2,
+  Check,
+  ChevronDown,
+  FileDown,
+  Image as VectorImageIcon,
+  UserPlus,
+  Loader2,
+  X,
+} from 'lucide-react';
 
 export default function App() {
   useEffect(() => {
@@ -107,6 +144,22 @@ function MainWorkspace() {
   const [htmlCopied, setHtmlCopied] = useState(false);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
 
+  // Collaboration state
+  const [incomingInvites, setIncomingInvites] = useState<ProjectInvite[]>([]);
+  const [inviteActionBusyId, setInviteActionBusyId] = useState<string | null>(null);
+  const [inviteBannerError, setInviteBannerError] = useState<string | null>(null);
+  const [remoteCursors, setRemoteCursors] = useState<CollaboratorCursor[]>([]);
+
+  // Refs for conflict-free Firestore real-time merging & cursor throttling
+  const projectsRef = useRef<Project[]>([]);
+  const activeProjectIdRef = useRef<string | null>(null);
+  const dirtyProjectsRef = useRef<Record<string, number>>({});
+  const initialCloudSeededUidRef = useRef<string | null>(null);
+  const lastCursorSentAtRef = useRef<number>(0);
+  const lastCursorPosRef = useRef<Point | null>(null);
+  const cursorTrailTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cameraSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   useEffect(() => {
     if (!isExportMenuOpen) return;
     const handleOutside = (e: MouseEvent) => {
@@ -135,6 +188,8 @@ function MainWorkspace() {
 
   // Active Project Reference
   const activeProject = projects.find((p) => p.id === activeProjectId) || projects[0];
+  projectsRef.current = projects;
+  activeProjectIdRef.current = activeProjectId;
 
   // Listen to Firebase Auth & Built-in Server Auth states
   useEffect(() => {
@@ -167,23 +222,35 @@ function MainWorkspace() {
     if (!authInitialized && !serverUser) return;
     let cancelled = false;
 
-    const syncProjects = async () => {
-      if (user) {
+    if (!user) {
+      initialCloudSeededUidRef.current = null;
+      const localProjs = getLocalProjects();
+      if (localProjs.length > 0) {
+        setProjects(localProjs);
+        setActiveProjectId(localProjs[0].id);
+      } else {
+        const initial = createNewProject(undefined, '게임 기획 노트 #1');
+        saveLocalProjects([initial]);
+        setProjects([initial]);
+        setActiveProjectId(initial.id);
+      }
+      return;
+    }
+
+    if (user.provider === 'local-server') {
+      initialCloudSeededUidRef.current = null;
+      const syncServerProjects = async () => {
         try {
           const cloudProjs = await fetchCloudProjects(user);
           if (cancelled) return;
           if (cloudProjs.length > 0) {
             setProjects(cloudProjs);
             setActiveProjectId(cloudProjs[0].id);
-            if (user.provider === 'local-server') {
-              saveLocalProjects(cloudProjs, user.uid);
-            }
+            saveLocalProjects(cloudProjs, user.uid);
           } else {
             const localProjs =
-              user.provider === 'local-server'
-                ? getLocalProjects(user.uid).length > 0
-                  ? getLocalProjects(user.uid)
-                  : getLocalProjects()
+              getLocalProjects(user.uid).length > 0
+                ? getLocalProjects(user.uid)
                 : getLocalProjects();
             if (localProjs.length > 0) {
               for (const p of localProjs) {
@@ -192,25 +259,21 @@ function MainWorkspace() {
               if (cancelled) return;
               setProjects(localProjs);
               setActiveProjectId(localProjs[0].id);
-              if (user.provider === 'local-server') {
-                saveLocalProjects(localProjs, user.uid);
-              }
+              saveLocalProjects(localProjs, user.uid);
             } else {
               const initial = createNewProject(user.uid, '나의 첫 게임 기획');
               await saveProjectToCloud(initial, user);
               if (cancelled) return;
               setProjects([initial]);
               setActiveProjectId(initial.id);
-              if (user.provider === 'local-server') {
-                saveLocalProjects([initial], user.uid);
-              }
+              saveLocalProjects([initial], user.uid);
             }
           }
         } catch (err) {
-          console.error('Cloud sync failed on login:', err);
+          console.error('Server sync failed on login:', err);
           if (cancelled) return;
           const backupProjs =
-            user.provider === 'local-server' && getLocalProjects(user.uid).length > 0
+            getLocalProjects(user.uid).length > 0
               ? getLocalProjects(user.uid)
               : getLocalProjects();
           if (backupProjs.length > 0) {
@@ -218,30 +281,191 @@ function MainWorkspace() {
             setActiveProjectId(backupProjs[0].id);
           } else {
             const initial = createNewProject(user.uid, '나의 첫 게임 기획');
-            saveLocalProjects([initial], user.provider === 'local-server' ? user.uid : undefined);
+            saveLocalProjects([initial], user.uid);
             setProjects([initial]);
             setActiveProjectId(initial.id);
           }
         }
-      } else {
-        const localProjs = getLocalProjects();
-        if (localProjs.length > 0) {
-          setProjects(localProjs);
-          setActiveProjectId(localProjs[0].id);
-        } else {
-          const initial = createNewProject(undefined, '게임 기획 노트 #1');
-          saveLocalProjects([initial]);
-          setProjects([initial]);
-          setActiveProjectId(initial.id);
-        }
-      }
-    };
+      };
+      syncServerProjects();
+      return () => {
+        cancelled = true;
+      };
+    }
 
-    syncProjects();
+    // Real-time Firestore listener for Firebase Google users (owned + accepted shared notes)
+    const unsubFirestore = subscribeToUserProjects(
+      user,
+      async (cloudProjs, meta) => {
+        if (cancelled) return;
+
+        if (cloudProjs.length === 0 && initialCloudSeededUidRef.current !== user.uid) {
+          initialCloudSeededUidRef.current = user.uid;
+          const localProjs = getLocalProjects();
+          if (localProjs.length > 0) {
+            const ownedCopies = localProjs.map((p) => ({
+              ...p,
+              userId: user.uid,
+              ownerEmail: user.email ?? null,
+              ownerName: user.displayName ?? null,
+              invitedEmails: p.invitedEmails || [],
+              collaboratorUids: p.collaboratorUids || [],
+              collaboratorProfiles: p.collaboratorProfiles || [],
+            }));
+            for (const p of ownedCopies) {
+              await saveProjectToCloud(p, user).catch(() => {});
+            }
+            if (!cancelled) {
+              setProjects(ownedCopies);
+              setActiveProjectId(ownedCopies[0].id);
+            }
+          } else {
+            const initial = createNewProject(user.uid, '나의 첫 게임 기획');
+            initial.ownerEmail = user.email ?? null;
+            initial.ownerName = user.displayName ?? null;
+            await saveProjectToCloud(initial, user).catch(() => {});
+            if (!cancelled) {
+              setProjects([initial]);
+              setActiveProjectId(initial.id);
+            }
+          }
+          return;
+        }
+
+        if (cloudProjs.length > 0) {
+          initialCloudSeededUidRef.current = user.uid;
+        }
+
+        const prevMap = new Map<string, Project>();
+        projectsRef.current.forEach((p) => prevMap.set(p.id, p));
+
+        const merged = cloudProjs.map((remote) => {
+          const local = prevMap.get(remote.id);
+          if (!local) return remote;
+
+          const hasUnsavedLocalEdit =
+            Boolean(dirtyProjectsRef.current[remote.id]) || meta.hasPendingWrites;
+
+          return {
+            ...remote,
+            // Preserve local viewport so collaborator pans/zooms never move our screen
+            camera: local.camera || remote.camera,
+            ...(hasUnsavedLocalEdit
+              ? {
+                  title: local.title,
+                  elements: local.elements,
+                  connections: local.connections,
+                  updatedAt: local.updatedAt,
+                }
+              : {}),
+          };
+        });
+
+        setProjects(merged);
+        const currentActive = activeProjectIdRef.current;
+        if (merged.length > 0 && (!currentActive || !merged.some((p) => p.id === currentActive))) {
+          setActiveProjectId(merged[0].id);
+          setHistory([]);
+          setRedoStack([]);
+        }
+      },
+      (err) => {
+        console.error('Firestore project subscription error:', err);
+      }
+    );
+
     return () => {
       cancelled = true;
+      unsubFirestore();
     };
   }, [authInitialized, user?.uid, user?.provider]);
+
+  // Subscribe to incoming collaborator invitations for Google-logged-in user
+  useEffect(() => {
+    if (!user || user.provider !== 'firebase' || !user.email) {
+      setIncomingInvites([]);
+      return;
+    }
+    const unsub = subscribeToIncomingInvites(user, (invites) => {
+      setIncomingInvites(invites);
+    });
+    return () => unsub();
+  }, [user?.uid, user?.provider, user?.email]);
+
+  // Real-time live cursor sync for collaborative projects
+  const isActiveProjectCollaborative = Boolean(
+    user?.provider === 'firebase' &&
+      activeProject &&
+      ((activeProject.collaboratorUids?.length || 0) > 0 ||
+        (activeProject.userId && activeProject.userId !== user.uid))
+  );
+
+  useEffect(() => {
+    const projectId = activeProject?.id;
+    const uid = user?.uid;
+    if (!isActiveProjectCollaborative || !projectId || !uid) {
+      setRemoteCursors([]);
+      return;
+    }
+
+    const unsub = subscribeToProjectCursors(projectId, uid, (cursors) => {
+      setRemoteCursors(cursors);
+    });
+
+    const handleBeforeUnload = () => {
+      clearCursorPosition(projectId, uid);
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+
+    return () => {
+      unsub();
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      if (cursorTrailTimerRef.current) {
+        clearTimeout(cursorTrailTimerRef.current);
+        cursorTrailTimerRef.current = null;
+      }
+      clearCursorPosition(projectId, uid);
+    };
+  }, [isActiveProjectCollaborative, activeProject?.id, user?.uid]);
+
+  const handlePointerWorldMove = useCallback(
+    (pos: Point) => {
+      if (!isActiveProjectCollaborative || !activeProject?.id || !user) return;
+      const projectId = activeProject.id;
+
+      const lastPos = lastCursorPosRef.current;
+      if (lastPos && Math.hypot(pos.x - lastPos.x, pos.y - lastPos.y) < 3) {
+        return;
+      }
+
+      const now = Date.now();
+      const elapsed = now - lastCursorSentAtRef.current;
+      lastCursorPosRef.current = pos;
+
+      if (elapsed >= 180) {
+        lastCursorSentAtRef.current = now;
+        if (cursorTrailTimerRef.current) {
+          clearTimeout(cursorTrailTimerRef.current);
+          cursorTrailTimerRef.current = null;
+        }
+        publishCursorPosition(projectId, user, pos.x, pos.y);
+      } else if (!cursorTrailTimerRef.current) {
+        cursorTrailTimerRef.current = setTimeout(() => {
+          cursorTrailTimerRef.current = null;
+          if (lastCursorPosRef.current) {
+            lastCursorSentAtRef.current = Date.now();
+            publishCursorPosition(
+              projectId,
+              user,
+              lastCursorPosRef.current.x,
+              lastCursorPosRef.current.y
+            );
+          }
+        }, Math.max(40, 180 - elapsed));
+      }
+    },
+    [isActiveProjectCollaborative, activeProject?.id, user]
+  );
 
   // Keyboard Shortcuts (Undo/Redo)
   useEffect(() => {
@@ -309,36 +533,51 @@ function MainWorkspace() {
   }, [activeProject]);
 
   // Auto-Save Effect (Debounced)
-  const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const saveActiveProject = useCallback((updatedProject: Project) => {
-    setIsSaving(true);
-    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+  const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveActiveProject = useCallback(
+    (updatedProject: Project) => {
+      setIsSaving(true);
+      dirtyProjectsRef.current[updatedProject.id] = updatedProject.updatedAt;
+      if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
 
-    saveTimeoutRef.current = setTimeout(async () => {
-      if (user) {
-        if (user.provider === 'local-server') {
+      const debounceMs = isActiveProjectCollaborative ? 240 : 550;
+
+      saveTimeoutRef.current = setTimeout(async () => {
+        if (user) {
+          if (user.provider === 'local-server') {
+            setProjects((prev) => {
+              const nextList = prev.map((p) =>
+                p.id === updatedProject.id ? updatedProject : p
+              );
+              saveLocalProjects(nextList, user.uid);
+              return nextList;
+            });
+          }
+          try {
+            await saveProjectToCloud(updatedProject, user);
+          } catch {
+            // Keep local backup intact if offline or transient error
+          } finally {
+            if (dirtyProjectsRef.current[updatedProject.id] === updatedProject.updatedAt) {
+              delete dirtyProjectsRef.current[updatedProject.id];
+            }
+          }
+        } else {
+          // Local Save
           setProjects((prev) => {
-            const nextList = prev.map((p) => (p.id === updatedProject.id ? updatedProject : p));
-            saveLocalProjects(nextList, user.uid);
+            const nextList = prev.map((p) =>
+              p.id === updatedProject.id ? updatedProject : p
+            );
+            saveLocalProjects(nextList);
             return nextList;
           });
+          delete dirtyProjectsRef.current[updatedProject.id];
         }
-        try {
-          await saveProjectToCloud(updatedProject, user);
-        } catch {
-          // Keep local backup intact if serverless session reset on cold start
-        }
-      } else {
-        // Local Save
-        setProjects((prev) => {
-          const nextList = prev.map((p) => (p.id === updatedProject.id ? updatedProject : p));
-          saveLocalProjects(nextList);
-          return nextList;
-        });
-      }
-      setIsSaving(false);
-    }, 600);
-  }, [user]);
+        setIsSaving(false);
+      }, debounceMs);
+    },
+    [user, isActiveProjectCollaborative]
+  );
 
   // Update elements in active project with Undo history tracking
   const handleUpdateElements = (newElements: CanvasElement[]) => {
@@ -572,7 +811,7 @@ function MainWorkspace() {
     saveActiveProject(updatedProject);
   };
 
-  // Update camera state
+  // Update camera state (purely local viewport — never pushes to collaborators or clobbers elements)
   const handleUpdateCamera = (newCamera: Camera) => {
     if (!activeProject) return;
 
@@ -581,11 +820,28 @@ function MainWorkspace() {
       camera: newCamera,
     };
 
-    setProjects((prev) =>
-      prev.map((p) => (p.id === updatedProject.id ? updatedProject : p))
-    );
+    setProjects((prev) => {
+      const nextList = prev.map((p) => (p.id === updatedProject.id ? updatedProject : p));
+      if (!user) {
+        saveLocalProjects(nextList);
+      } else if (user.provider === 'local-server') {
+        saveLocalProjects(nextList, user.uid);
+      }
+      return nextList;
+    });
 
-    saveActiveProject(updatedProject);
+    if (user?.provider === 'local-server') {
+      saveActiveProject(updatedProject);
+    } else if (
+      user?.provider === 'firebase' &&
+      (!activeProject.userId || activeProject.userId === user.uid)
+    ) {
+      if (cameraSaveTimerRef.current) clearTimeout(cameraSaveTimerRef.current);
+      const projId = activeProject.id;
+      cameraSaveTimerRef.current = setTimeout(() => {
+        updateDoc(doc(db, 'projects', projId), { camera: newCamera }).catch(() => {});
+      }, 1200);
+    }
   };
 
   // Undo action
@@ -662,7 +918,11 @@ function MainWorkspace() {
   };
 
   const handleRenameProject = async (id: string, newTitle: string) => {
-    const nextList = projects.map((p) => (p.id === id ? { ...p, title: newTitle, updatedAt: Date.now() } : p));
+    const updatedAt = Date.now();
+    dirtyProjectsRef.current[id] = updatedAt;
+    const nextList = projects.map((p) =>
+      p.id === id ? { ...p, title: newTitle, updatedAt } : p
+    );
     setProjects(nextList);
 
     const target = nextList.find((p) => p.id === id);
@@ -675,10 +935,68 @@ function MainWorkspace() {
           await saveProjectToCloud(target, user);
         } catch {
           // Ignore transient sync error
+        } finally {
+          if (dirtyProjectsRef.current[id] === updatedAt) {
+            delete dirtyProjectsRef.current[id];
+          }
         }
       } else {
         saveLocalProjects(nextList);
+        delete dirtyProjectsRef.current[id];
       }
+    }
+  };
+
+  // Collaboration Handlers
+  const handleInviteCollaborator = async (email: string) => {
+    if (!activeProject || !user) {
+      throw new Error('구글 계정으로 로그인해 주세요.');
+    }
+    await inviteCollaboratorByEmail(activeProject, user, email);
+  };
+
+  const handleCancelInvite = async (email: string) => {
+    if (!activeProject) return;
+    await cancelPendingInvite(activeProject, email);
+  };
+
+  const handleKickCollaborator = async (collaborator: CollaboratorProfile) => {
+    if (!activeProject) return;
+    await kickCollaborator(activeProject, collaborator);
+  };
+
+  const handleLeaveSharedProject = async () => {
+    if (!activeProject || !user) return;
+    if (!confirm('이 공동 작업 노트에서 나가시겠습니까?')) return;
+    await leaveSharedProject(activeProject, user);
+  };
+
+  const handleAcceptInvite = async (invite: ProjectInvite) => {
+    if (!user || inviteActionBusyId) return;
+    setInviteActionBusyId(invite.id);
+    setInviteBannerError(null);
+    try {
+      await acceptProjectInvite(invite, user);
+      setActiveProjectId(invite.projectId);
+      setHistory([]);
+      setRedoStack([]);
+    } catch (err: any) {
+      setInviteBannerError(err?.message || '초대 수락 중 오류가 발생했습니다.');
+    } finally {
+      setInviteActionBusyId(null);
+    }
+  };
+
+  const handleDeclineInvite = async (invite: ProjectInvite) => {
+    if (!user || inviteActionBusyId) return;
+    setInviteActionBusyId(invite.id);
+    setInviteBannerError(null);
+    try {
+      await declineProjectInvite(invite, user);
+    } catch (err: any) {
+      setInviteBannerError(err?.message || '초대 거절 중 오류가 발생했습니다.');
+    } finally {
+      setInviteActionBusyId(null);
     }
   };
 
@@ -791,7 +1109,86 @@ function MainWorkspace() {
         isSaving={isSaving}
         isOpen={isSidebarOpen}
         onToggleOpen={() => setIsSidebarOpen((prev) => !prev)}
+        activeProject={activeProject}
+        activeCursors={remoteCursors}
+        onInviteCollaborator={handleInviteCollaborator}
+        onCancelInvite={handleCancelInvite}
+        onKickCollaborator={handleKickCollaborator}
+        onLeaveSharedProject={handleLeaveSharedProject}
       />
+
+      {/* Top Incoming Collaborator Invite Notification Banner */}
+      {incomingInvites.length > 0 && (() => {
+        const activeInvite = incomingInvites[0];
+        const isBusy = inviteActionBusyId === activeInvite.id;
+        return (
+          <div
+            id="incoming-invite-banner"
+            className={`fixed top-16 z-40 w-[calc(100%-1.5rem)] max-w-lg transition-all duration-300 ${
+              isSidebarOpen
+                ? 'left-1/2 -translate-x-1/2 lg:left-[calc(50%+10rem)]'
+                : 'left-1/2 -translate-x-1/2'
+            }`}
+          >
+            <div className="bg-slate-900/95 text-slate-100 border border-indigo-500/70 rounded-xl shadow-2xl backdrop-blur-md px-3.5 py-2.5 flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="p-2 rounded-lg bg-indigo-600/30 border border-indigo-500/40 text-indigo-300 flex-shrink-0">
+                    <UserPlus className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-white truncate">
+                      {activeInvite.ownerName || activeInvite.ownerEmail || '사용자'}님이 공동 작업에 초대했습니다
+                      {incomingInvites.length > 1 && (
+                        <span className="ml-1.5 text-[10px] font-semibold text-indigo-300">
+                          (외 {incomingInvites.length - 1}건)
+                        </span>
+                      )}
+                    </p>
+                    <p className="text-[11px] text-slate-300 truncate">
+                      노트: <span className="font-semibold text-indigo-200">{activeInvite.projectTitle}</span>
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 flex-shrink-0">
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => handleAcceptInvite(activeInvite)}
+                    id="accept-invite-btn"
+                    className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold rounded-lg transition-colors flex items-center gap-1"
+                  >
+                    {isBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>수락</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => handleDeclineInvite(activeInvite)}
+                    id="decline-invite-btn"
+                    className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-300 text-xs font-semibold rounded-lg transition-colors"
+                  >
+                    거절
+                  </button>
+                </div>
+              </div>
+              {inviteBannerError && (
+                <div className="flex items-center justify-between gap-2 text-[11px] text-rose-200 bg-rose-950/70 border border-rose-700/50 rounded-lg px-2.5 py-1">
+                  <span>{inviteBannerError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setInviteBannerError(null)}
+                    className="text-rose-300 hover:text-white"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Top Left Project Title Header & Editor */}
       <div
@@ -843,6 +1240,15 @@ function MainWorkspace() {
             </span>
             <Edit3 className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-slate-400 group-hover:text-indigo-400 transition-colors flex-shrink-0" />
           </button>
+        )}
+        {remoteCursors.length > 0 && (
+          <div
+            className="hidden sm:flex items-center gap-1.5 pl-2 ml-1 border-l border-slate-700/80 text-[10px] font-semibold text-emerald-300"
+            title="실시간 공동 작업 중인 사용자"
+          >
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+            <span>{remoteCursors.length}명 작업 중</span>
+          </div>
         )}
       </div>
 
@@ -998,6 +1404,8 @@ function MainWorkspace() {
         eraserMode={eraserMode}
         eraserSize={eraserSize}
         gridStyle={gridStyle}
+        remoteCursors={remoteCursors}
+        onPointerWorldMove={handlePointerWorldMove}
         onUpdateElements={handleUpdateElements}
         onToggleConnection={handleToggleConnection}
         onDeleteConnection={handleDeleteConnection}

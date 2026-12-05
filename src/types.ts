@@ -42,13 +42,53 @@ export interface Camera {
   zoom: number;
 }
 
+export interface CollaboratorProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  photoURL: string | null;
+  joinedAt: number;
+}
+
+export interface CollaboratorCursor {
+  uid: string;
+  displayName: string;
+  email: string;
+  photoURL: string | null;
+  x: number;
+  y: number;
+  color: string;
+  updatedAt: number;
+}
+
+export interface ProjectInvite {
+  id: string;
+  projectId: string;
+  projectTitle: string;
+  ownerUid: string;
+  ownerEmail: string | null;
+  ownerName: string | null;
+  recipientEmail: string;
+  recipientUid: string | null;
+  recipientName: string | null;
+  recipientPhotoURL: string | null;
+  status: 'pending' | 'accepted' | 'declined';
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface Project {
   id: string;
   userId?: string;
+  ownerEmail?: string | null;
+  ownerName?: string | null;
   title: string;
   elements: CanvasElement[];
   connections?: NoteConnection[];
   camera: Camera;
+  invitedEmails?: string[];
+  collaboratorUids?: string[];
+  collaboratorProfiles?: CollaboratorProfile[];
   createdAt: number;
   updatedAt: number;
 }
@@ -67,4 +107,3 @@ export interface AppUser {
   photoURL: string | null;
   provider: 'firebase' | 'local-server';
 }
-

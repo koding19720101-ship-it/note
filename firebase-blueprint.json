@@ -9,7 +9,15 @@
         },
         "userId": {
           "type": "string",
-          "description": "User ID who owns this project"
+          "description": "Firebase Auth UID of the project owner"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "description": "Email address of the project owner"
+        },
+        "ownerName": {
+          "type": "string",
+          "description": "Display name of the project owner"
         },
         "title": {
           "type": "string",
@@ -17,15 +25,15 @@
         },
         "updatedAt": {
           "type": "timestamp",
-          "description": "Last updated timestamp"
+          "description": "Last updated timestamp in milliseconds"
         },
         "createdAt": {
           "type": "timestamp",
-          "description": "Creation timestamp"
+          "description": "Creation timestamp in milliseconds"
         },
         "elements": {
           "type": "array",
-          "description": "List of canvas elements (text, paths, shapes)"
+          "description": "List of canvas elements (text, paths)"
         },
         "connections": {
           "type": "array",
@@ -34,6 +42,112 @@
         "camera": {
           "type": "map",
           "description": "Canvas pan and zoom state"
+        },
+        "invitedEmails": {
+          "type": "array",
+          "description": "Pending invited Google account email addresses (lowercase)"
+        },
+        "collaboratorUids": {
+          "type": "array",
+          "description": "UIDs of accepted collaborators"
+        },
+        "collaboratorProfiles": {
+          "type": "array",
+          "description": "Profiles of accepted collaborators ({ uid, email, displayName, photoURL, joinedAt })"
+        }
+      }
+    },
+    "ProjectCursor": {
+      "path": "projects/{projectId}/cursors/{cursorUid}",
+      "fields": {
+        "uid": {
+          "type": "string",
+          "description": "Collaborator Firebase UID"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name shown next to live cursor"
+        },
+        "email": {
+          "type": "string",
+          "description": "Google account email"
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Optional profile avatar URL"
+        },
+        "x": {
+          "type": "number",
+          "description": "Cursor X position in canvas world coordinates"
+        },
+        "y": {
+          "type": "number",
+          "description": "Cursor Y position in canvas world coordinates"
+        },
+        "color": {
+          "type": "string",
+          "description": "Assigned cursor accent hex color"
+        },
+        "updatedAt": {
+          "type": "timestamp",
+          "description": "Last cursor move timestamp in milliseconds"
+        }
+      }
+    },
+    "ProjectInvite": {
+      "path": "projectInvites/{inviteId}",
+      "fields": {
+        "id": {
+          "type": "string",
+          "description": "Deterministic alphanumeric invite ID"
+        },
+        "projectId": {
+          "type": "string",
+          "description": "Target project ID"
+        },
+        "projectTitle": {
+          "type": "string",
+          "description": "Title of the invited project"
+        },
+        "ownerUid": {
+          "type": "string",
+          "description": "Owner UID"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "description": "Owner email"
+        },
+        "ownerName": {
+          "type": "string",
+          "description": "Owner display name"
+        },
+        "recipientEmail": {
+          "type": "string",
+          "description": "Lowercase Google email of invited user"
+        },
+        "recipientUid": {
+          "type": "string",
+          "description": "Recipient UID populated upon acceptance"
+        },
+        "recipientName": {
+          "type": "string",
+          "description": "Recipient display name populated upon acceptance"
+        },
+        "recipientPhotoURL": {
+          "type": "string",
+          "description": "Recipient photo URL populated upon acceptance"
+        },
+        "status": {
+          "type": "string",
+          "description": "Invite status: pending, accepted, or declined"
+        },
+        "createdAt": {
+          "type": "timestamp",
+          "description": "Creation timestamp in milliseconds"
+        },
+        "updatedAt": {
+          "type": "timestamp",
+          "description": "Last updated timestamp in milliseconds"
         }
       }
     }

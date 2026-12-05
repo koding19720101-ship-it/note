@@ -1,29 +1,30 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { AppUser, Project } from '../types';
+import { AppUser, CollaboratorCursor, CollaboratorProfile, Project } from '../types';
 import {
   firebaseProjectId,
   signInWithGoogle,
   signInWithGoogleTokens,
   logoutUser,
 } from '../firebase';
+import { getCollaboratorColor } from '../utils/collaboration';
 import {
   loginWithServerEmail,
   registerWithServerEmail,
   logoutServerUser,
 } from '../utils/serverAuth';
-import { 
-  Plus, 
-  Gamepad2, 
-  FolderKanban, 
-  Trash2, 
-  Edit3, 
-  Check, 
-  X, 
-  Search, 
-  Cloud, 
-  CloudOff, 
-  LogOut, 
-  ChevronLeft, 
+import {
+  Plus,
+  Gamepad2,
+  FolderKanban,
+  Trash2,
+  Edit3,
+  Check,
+  X,
+  Search,
+  Cloud,
+  CloudOff,
+  LogOut,
+  ChevronLeft,
   ChevronRight,
   Clock,
   ExternalLink,
@@ -31,7 +32,9 @@ import {
   Loader2,
   Mail,
   Lock,
-  User as UserIcon
+  User as UserIcon,
+  UserPlus,
+  Users
 } from 'lucide-react';
 
 const generateHexToken = (byteLength = 24): string => {
@@ -63,6 +66,12 @@ interface SidebarProps {
   isSaving: boolean;
   isOpen: boolean;
   onToggleOpen: () => void;
+  activeProject?: Project | null;
+  activeCursors?: CollaboratorCursor[];
+  onInviteCollaborator?: (email: string) => Promise<void>;
+  onCancelInvite?: (email: string) => Promise<void>;
+  onKickCollaborator?: (collaborator: CollaboratorProfile) => Promise<void>;
+  onLeaveSharedProject?: () => Promise<void>;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -76,11 +85,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isSaving,
   isOpen,
   onToggleOpen,
+  activeProject,
+  activeCursors = [],
+  onInviteCollaborator,
+  onCancelInvite,
+  onKickCollaborator,
+  onLeaveSharedProject,
 }) => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
   const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [collabEmailInput, setCollabEmailInput] = useState('');
+  const [isInvitingCollab, setIsInvitingCollab] = useState(false);
+  const [collabFeedback, setCollabFeedback] = useState<{
+    type: 'error' | 'success';
+    text: string;
+  } | null>(null);
+  const [busyUid, setBusyUid] = useState<string | null>(null);
 
   const filteredProjects = projects.filter(p => 
     p.title.toLowerCase().includes(searchTerm.toLowerCase())
@@ -354,6 +376,38 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
   };
 
+  const handleSubmitInvite = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onInviteCollaborator) return;
+    const trimmed = collabEmailInput.trim();
+    if (!trimmed) return;
+    setCollabFeedback(null);
+    setIsInvitingCollab(true);
+    try {
+      await onInviteCollaborator(trimmed);
+      setCollabEmailInput('');
+      setCollabFeedback({
+        type: 'success',
+        text: `${trimmed}님에게 초대를 보냈습니다.`,
+      });
+      setTimeout(() => {
+        setCollabFeedback((prev) => (prev?.type === 'success' ? null : prev));
+      }, 3000);
+    } catch (err: any) {
+      setCollabFeedback({
+        type: 'error',
+        text: err?.message || '초대 전송에 실패했습니다.',
+      });
+    } finally {
+      setIsInvitingCollab(false);
+    }
+  };
+
+  const isOwnerOfActive =
+    !activeProject?.userId || !user || activeProject.userId === user.uid;
+  const acceptedCollaborators = activeProject?.collaboratorProfiles || [];
+  const pendingInvitedEmails = activeProject?.invitedEmails || [];
+
   if (!isOpen) {
     return (
       <button
@@ -456,6 +510,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           filteredProjects.map((p) => {
             const isActive = p.id === activeProjectId;
             const isEditingThis = editingId === p.id;
+            const isSharedNote = Boolean(user && p.userId && p.userId !== user.uid);
+            const collabCount = p.collaboratorUids?.length || 0;
 
             return (
               <div
@@ -501,9 +557,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </div>
                   ) : (
                     <div className="flex-1 min-w-0 pr-12">
-                      <p className="text-xs font-semibold truncate leading-tight">
-                        {p.title}
-                      </p>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <p className="text-xs font-semibold truncate leading-tight">
+                          {p.title}
+                        </p>
+                        {isSharedNote ? (
+                          <span className="px-1.5 py-0.5 rounded bg-violet-600/30 border border-violet-500/40 text-[9px] font-bold text-violet-200 flex-shrink-0">
+                            공유됨
+                          </span>
+                        ) : collabCount > 0 ? (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-600/25 border border-emerald-500/40 text-[9px] font-bold text-emerald-300 flex-shrink-0">
+                            +{collabCount}
+                          </span>
+                        ) : null}
+                      </div>
                       <p className="text-[10px] text-slate-400 mt-0.5 flex items-center gap-1">
                         <Clock className="w-2.5 h-2.5" />
                         {new Date(p.updatedAt || Date.now()).toLocaleDateString('ko-KR', {
@@ -525,13 +592,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       >
                         <Edit3 className="w-3 h-3" />
                       </button>
-                      <button
-                        onClick={(e) => handleDelete(e, p.id)}
-                        className="p-1 text-slate-400 hover:text-rose-400 hover:bg-slate-800 rounded"
-                        title="삭제"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
+                      {!isSharedNote && (
+                        <button
+                          onClick={(e) => handleDelete(e, p.id)}
+                          className="p-1 text-slate-400 hover:text-rose-400 hover:bg-slate-800 rounded"
+                          title="삭제"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -542,7 +611,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* Google User Auth Footer */}
-      <div className="p-3 border-t border-slate-800/80 bg-slate-950/80 space-y-2">
+      <div className="p-3 border-t border-slate-800/80 bg-slate-950/80 space-y-2 max-h-[45vh] overflow-y-auto custom-scrollbar">
         {user ? (
           <>
             <div className="flex items-center justify-between bg-slate-900/90 border border-slate-800 p-2.5 rounded-xl">
@@ -578,54 +647,204 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </button>
             </div>
 
-            {/* Collaborators Section */}
-            <div className="bg-slate-900/60 border border-slate-800 p-2.5 rounded-xl space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold text-slate-300 flex items-center gap-1.5">
-                  <UserIcon className="w-3.5 h-3.5 text-indigo-400" />
-                  <span>공동 작업자 관리</span>
-                </span>
+            {/* Accepted Collaborators (Right Underneath Own Account / Logout Card) */}
+            {user.provider === 'firebase' ? (
+              <div className="space-y-2">
+                {/* If viewing someone else's shared note, show the Owner card + Leave button */}
+                {!isOwnerOfActive && activeProject && (
+                  <div className="flex items-center justify-between bg-slate-900/90 border border-indigo-500/40 p-2.5 rounded-xl">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div
+                        className="w-8 h-8 rounded-full text-white font-bold text-xs flex items-center justify-center flex-shrink-0"
+                        style={{ backgroundColor: getCollaboratorColor(activeProject.userId || 'owner') }}
+                      >
+                        {(activeProject.ownerName || activeProject.ownerEmail || 'O')[0].toUpperCase()}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-slate-100 truncate flex items-center gap-1.5">
+                          <span className="truncate">
+                            {activeProject.ownerName || activeProject.ownerEmail?.split('@')[0] || '노트 소유자'}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-indigo-600/30 text-[9px] font-bold text-indigo-300 flex-shrink-0">
+                            소유자
+                          </span>
+                        </p>
+                        <p className="text-[10px] text-slate-400 truncate">
+                          {activeProject.ownerEmail || '공유된 기획 노트'}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onLeaveSharedProject?.()}
+                      id="leave-shared-project-btn"
+                      className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-slate-800 rounded-lg transition-colors flex-shrink-0"
+                      title="공동 작업 노트 나가기"
+                    >
+                      <LogOut className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+
+                {/* Accepted Invited Collaborators */}
+                {acceptedCollaborators
+                  .filter((c) => c.uid !== user.uid)
+                  .map((collab) => {
+                    const isActiveCursor = activeCursors.some((cur) => cur.uid === collab.uid);
+                    const accentColor = getCollaboratorColor(collab.uid);
+                    return (
+                      <div
+                        key={collab.uid}
+                        id={`collaborator-card-${collab.uid}`}
+                        className="flex items-center justify-between bg-slate-900/90 border border-slate-800 p-2.5 rounded-xl"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          {collab.photoURL ? (
+                            <img
+                              src={collab.photoURL}
+                              alt={collab.displayName}
+                              className="w-8 h-8 rounded-full border-2 flex-shrink-0 object-cover"
+                              style={{ borderColor: accentColor }}
+                              referrerPolicy="no-referrer"
+                            />
+                          ) : (
+                            <div
+                              className="w-8 h-8 rounded-full text-white font-bold text-xs flex items-center justify-center flex-shrink-0"
+                              style={{ backgroundColor: accentColor }}
+                            >
+                              {(collab.displayName || collab.email || 'C')[0].toUpperCase()}
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-slate-100 truncate flex items-center gap-1.5">
+                              <span className="truncate">
+                                {collab.displayName || collab.email.split('@')[0]}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-600/20 border border-emerald-500/30 text-[9px] font-bold text-emerald-300 flex-shrink-0">
+                                {isActiveCursor ? '작업 중' : '초대됨'}
+                              </span>
+                            </p>
+                            <p className="text-[10px] text-slate-400 truncate">
+                              {collab.email}
+                            </p>
+                          </div>
+                        </div>
+
+                        {isOwnerOfActive && (
+                          <button
+                            type="button"
+                            disabled={busyUid === collab.uid}
+                            onClick={async () => {
+                              setBusyUid(collab.uid);
+                              try {
+                                await onKickCollaborator?.(collab);
+                              } finally {
+                                setBusyUid(null);
+                              }
+                            }}
+                            id={`kick-collaborator-btn-${collab.uid}`}
+                            className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-slate-800 rounded-lg transition-colors flex-shrink-0 disabled:opacity-50"
+                            title={`${collab.displayName || collab.email} 내보내기`}
+                            aria-label={`${collab.displayName || collab.email} 내보내기`}
+                          >
+                            {busyUid === collab.uid ? (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                              <LogOut className="w-4 h-4" />
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                {/* Owner Invitation Input Box */}
+                {isOwnerOfActive && activeProject && (
+                  <div className="bg-slate-900/60 border border-slate-800 p-2.5 rounded-xl space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-slate-300 flex items-center gap-1.5">
+                        <Users className="w-3.5 h-3.5 text-indigo-400" />
+                        <span>공동 작업자 초대</span>
+                      </span>
+                      {(acceptedCollaborators.length > 0 || pendingInvitedEmails.length > 0) && (
+                        <span className="text-[10px] text-slate-400">
+                          참여 {acceptedCollaborators.length} / 대기 {pendingInvitedEmails.length}
+                        </span>
+                      )}
+                    </div>
+
+                    <form onSubmit={handleSubmitInvite} className="flex gap-1.5">
+                      <input
+                        type="email"
+                        id="collaborator-email-input"
+                        value={collabEmailInput}
+                        onChange={(e) => {
+                          setCollabEmailInput(e.target.value);
+                          if (collabFeedback?.type === 'error') setCollabFeedback(null);
+                        }}
+                        placeholder="초대할 구글 이메일 주소..."
+                        className="w-full px-2.5 py-1.5 text-xs bg-slate-950 border border-slate-800 rounded-lg text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                      />
+                      <button
+                        type="submit"
+                        disabled={isInvitingCollab || !collabEmailInput.trim()}
+                        id="invite-collaborator-submit-btn"
+                        className="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold rounded-lg flex-shrink-0 transition-colors flex items-center gap-1"
+                      >
+                        {isInvitingCollab ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <UserPlus className="w-3.5 h-3.5" />
+                        )}
+                        <span>초대</span>
+                      </button>
+                    </form>
+
+                    {collabFeedback && (
+                      <p
+                        className={`text-[10px] leading-snug px-2 py-1 rounded-md border ${
+                          collabFeedback.type === 'error'
+                            ? 'bg-rose-950/60 border-rose-700/50 text-rose-200'
+                            : 'bg-emerald-950/60 border-emerald-700/50 text-emerald-200'
+                        }`}
+                      >
+                        {collabFeedback.text}
+                      </p>
+                    )}
+
+                    {pendingInvitedEmails.length > 0 && (
+                      <div className="space-y-1 max-h-28 overflow-y-auto custom-scrollbar pt-0.5">
+                        {pendingInvitedEmails.map((email) => (
+                          <div
+                            key={email}
+                            className="flex items-center justify-between bg-slate-950/70 border border-slate-800/80 px-2.5 py-1.5 rounded-lg"
+                          >
+                            <div className="min-w-0 pr-2">
+                              <p className="text-[11px] font-medium text-slate-300 truncate">
+                                {email}
+                              </p>
+                              <p className="text-[9px] text-amber-400/90">수락 대기 중</p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => onCancelInvite?.(email)}
+                              className="p-1 text-slate-400 hover:text-rose-400 hover:bg-slate-800 rounded transition-colors flex-shrink-0"
+                              title="초대 취소"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
-              <div className="space-y-1.5">
-                <div className="flex gap-1.5">
-                  <input
-                    type="email"
-                    id="collaborator-email-input"
-                    placeholder="초대할 구글/이메일 입력..."
-                    className="w-full px-2.5 py-1 text-xs bg-slate-950 border border-slate-800 rounded-lg text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
-                    onKeyDown={async (e) => {
-                      if (e.key === 'Enter') {
-                        const input = e.currentTarget;
-                        const val = input.value.trim();
-                        if (val) {
-                          try {
-                            const event = new CustomEvent('add-collaborator', { detail: val });
-                            window.dispatchEvent(event);
-                            input.value = '';
-                          } catch (err: any) {
-                            alert(err?.message || '초대 실패');
-                          }
-                        }
-                      }
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const input = document.getElementById('collaborator-email-input') as HTMLInputElement;
-                      if (input && input.value.trim()) {
-                        const event = new CustomEvent('add-collaborator', { detail: input.value.trim() });
-                        window.dispatchEvent(event);
-                        input.value = '';
-                      }
-                    }}
-                    className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold rounded-lg flex-shrink-0 transition-colors"
-                  >
-                    초대
-                  </button>
-                </div>
+            ) : (
+              <div className="bg-slate-900/60 border border-slate-800 p-2.5 rounded-xl text-[10px] text-slate-400 leading-relaxed">
+                구글 계정으로 로그인하면 다른 구글 계정을 이메일로 초대해 실시간 커서와 노트를 공유할 수 있습니다.
               </div>
-            </div>
+            )}
           </>
         ) : (
           <div className="space-y-2.5">

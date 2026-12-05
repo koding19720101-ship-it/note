@@ -2,12 +2,273 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function hasVerifiedEmail() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && (request.auth.token.email is string)
+        && request.auth.token.email.size() > 0;
+    }
+
+    function userEmailLower() {
+      return request.auth.token.email.lower();
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 160 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isProjectOwner(data) {
+      return isSignedIn() && data.userId == request.auth.uid;
+    }
+
+    function isProjectCollaborator(data) {
+      return isSignedIn()
+        && ('collaboratorUids' in data)
+        && data.collaboratorUids is list
+        && (request.auth.uid in data.collaboratorUids);
+    }
+
+    function isProjectInvitee(data) {
+      return hasVerifiedEmail()
+        && ('invitedEmails' in data)
+        && data.invitedEmails is list
+        && (userEmailLower() in data.invitedEmails);
+    }
+
+    function projectDoc(projectId) {
+      return get(/databases/$(database)/documents/projects/$(projectId));
+    }
+
+    function projectExists(projectId) {
+      return exists(/databases/$(database)/documents/projects/$(projectId));
+    }
+
+    function hasProjectAccess(projectId) {
+      return projectExists(projectId)
+        && (isProjectOwner(projectDoc(projectId).data) || isProjectCollaborator(projectDoc(projectId).data));
+    }
+
+    function isValidProject(data, projectId) {
+      return data.keys().hasAll(['id', 'userId', 'title', 'elements', 'camera', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id',
+          'userId',
+          'ownerEmail',
+          'ownerName',
+          'title',
+          'elements',
+          'connections',
+          'camera',
+          'invitedEmails',
+          'collaboratorUids',
+          'collaboratorProfiles',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id == projectId
+        && isValidId(data.id)
+        && data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 200
+        && data.elements is list && data.elements.size() <= 5000
+        && (!('connections' in data) || (data.connections is list && data.connections.size() <= 2000))
+        && data.camera is map
+        && data.createdAt is number
+        && data.updatedAt is number
+        && (!('ownerEmail' in data) || data.ownerEmail == null || (data.ownerEmail is string && data.ownerEmail.size() <= 254))
+        && (!('ownerName' in data) || data.ownerName == null || (data.ownerName is string && data.ownerName.size() <= 120))
+        && (!('invitedEmails' in data) || (data.invitedEmails is list && data.invitedEmails.size() <= 20))
+        && (!('collaboratorUids' in data) || (data.collaboratorUids is list && data.collaboratorUids.size() <= 20))
+        && (!('collaboratorProfiles' in data) || (data.collaboratorProfiles is list && data.collaboratorProfiles.size() <= 20));
+    }
+
+    function isValidCursor(data, cursorUid) {
+      return data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'x', 'y', 'color', 'updatedAt'])
+        && data.uid == cursorUid
+        && data.displayName is string && data.displayName.size() > 0 && data.displayName.size() <= 120
+        && data.email is string && data.email.size() > 0 && data.email.size() <= 254
+        && (data.photoURL == null || (data.photoURL is string && data.photoURL.size() <= 1024))
+        && data.x is number
+        && data.y is number
+        && data.color is string && data.color.size() > 0 && data.color.size() <= 32
+        && data.updatedAt is number;
+    }
+
+    function isValidInvite(data, inviteId) {
+      return data.keys().hasOnly([
+          'id',
+          'projectId',
+          'projectTitle',
+          'ownerUid',
+          'ownerEmail',
+          'ownerName',
+          'recipientEmail',
+          'recipientUid',
+          'recipientName',
+          'recipientPhotoURL',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id == inviteId
+        && isValidId(data.id)
+        && isValidId(data.projectId)
+        && data.projectTitle is string && data.projectTitle.size() > 0 && data.projectTitle.size() <= 200
+        && data.ownerUid is string && data.ownerUid.size() > 0 && data.ownerUid.size() <= 128
+        && (data.ownerEmail == null || (data.ownerEmail is string && data.ownerEmail.size() <= 254))
+        && (data.ownerName == null || (data.ownerName is string && data.ownerName.size() <= 120))
+        && data.recipientEmail is string && data.recipientEmail.size() > 0 && data.recipientEmail.size() <= 254
+        && (data.recipientUid == null || (data.recipientUid is string && data.recipientUid.size() <= 128))
+        && (data.recipientName == null || (data.recipientName is string && data.recipientName.size() <= 120))
+        && (data.recipientPhotoURL == null || (data.recipientPhotoURL is string && data.recipientPhotoURL.size() <= 1024))
+        && (data.status == 'pending' || data.status == 'accepted' || data.status == 'declined')
+        && data.createdAt is number
+        && data.updatedAt is number;
+    }
+
     match /projects/{projectId} {
-      allow read: if request.auth != null && (resource == null || resource.data.userId == request.auth.uid);
-      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;
-      allow update: if request.auth != null && resource.data.userId == request.auth.uid && request.resource.data.userId == request.auth.uid;
-      allow delete: if request.auth != null && (resource == null || resource.data.userId == request.auth.uid);
+      allow get: if isSignedIn() && (
+        resource == null
+        || isProjectOwner(existing())
+        || isProjectCollaborator(existing())
+        || isProjectInvitee(existing())
+      );
+
+      allow list: if isSignedIn() && (
+        existing().userId == request.auth.uid
+        || (('collaboratorUids' in existing())
+          && existing().collaboratorUids is list
+          && (request.auth.uid in existing().collaboratorUids))
+      );
+
+      allow create: if isSignedIn()
+        && incoming().userId == request.auth.uid
+        && isValidProject(incoming(), projectId);
+
+      allow update: if isSignedIn() && (
+        (
+          isProjectOwner(existing())
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && isValidProject(incoming(), projectId)
+        )
+        || (
+          isProjectInvitee(existing())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['collaboratorUids', 'collaboratorProfiles', 'invitedEmails', 'updatedAt'])
+          && incoming().collaboratorUids is list
+          && incoming().collaboratorUids.size() <= 20
+          && (request.auth.uid in incoming().collaboratorUids)
+          && (
+            (('collaboratorUids' in existing())
+              && incoming().collaboratorUids.hasAll(existing().collaboratorUids)
+              && incoming().collaboratorUids.size() <= existing().collaboratorUids.size() + 1)
+            || (!('collaboratorUids' in existing()) && incoming().collaboratorUids.size() == 1)
+          )
+          && incoming().invitedEmails is list
+          && !(userEmailLower() in incoming().invitedEmails)
+          && existing().invitedEmails.hasAll(incoming().invitedEmails)
+          && incoming().invitedEmails.size() == existing().invitedEmails.size() - 1
+          && incoming().collaboratorProfiles is list
+          && incoming().collaboratorProfiles.size() <= 20
+          && (!('collaboratorProfiles' in existing()) || incoming().collaboratorProfiles.size() >= existing().collaboratorProfiles.size())
+          && incoming().updatedAt is number
+        )
+        || (
+          isProjectCollaborator(existing())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'elements', 'connections', 'updatedAt'])
+          && incoming().title is string && incoming().title.size() > 0 && incoming().title.size() <= 200
+          && incoming().elements is list && incoming().elements.size() <= 5000
+          && (!('connections' in incoming()) || (incoming().connections is list && incoming().connections.size() <= 2000))
+          && incoming().updatedAt is number
+        )
+        || (
+          isProjectCollaborator(existing())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['collaboratorUids', 'collaboratorProfiles', 'updatedAt'])
+          && incoming().collaboratorUids is list
+          && !(request.auth.uid in incoming().collaboratorUids)
+          && existing().collaboratorUids.hasAll(incoming().collaboratorUids)
+          && (!('collaboratorProfiles' in incoming()) || incoming().collaboratorProfiles is list)
+          && incoming().updatedAt is number
+        )
+      );
+
+      allow delete: if isSignedIn() && (resource == null || isProjectOwner(existing()));
+
+      match /cursors/{cursorUid} {
+        allow get, list: if hasProjectAccess(projectId);
+
+        allow create, update: if isSignedIn()
+          && cursorUid == request.auth.uid
+          && hasProjectAccess(projectId)
+          && isValidCursor(incoming(), cursorUid);
+
+        allow delete: if isSignedIn() && (
+          resource == null
+          || cursorUid == request.auth.uid
+          || (projectExists(projectId) && isProjectOwner(projectDoc(projectId).data))
+        );
+      }
+    }
+
+    match /projectInvites/{inviteId} {
+      allow get: if isSignedIn() && (
+        resource == null
+        || existing().ownerUid == request.auth.uid
+        || (hasVerifiedEmail() && existing().recipientEmail == userEmailLower())
+      );
+
+      allow list: if isSignedIn() && (
+        existing().ownerUid == request.auth.uid
+        || (hasVerifiedEmail() && existing().recipientEmail == userEmailLower())
+      );
+
+      allow create: if isSignedIn()
+        && incoming().ownerUid == request.auth.uid
+        && incoming().status == 'pending'
+        && projectExists(incoming().projectId)
+        && isProjectOwner(projectDoc(incoming().projectId).data)
+        && isValidInvite(incoming(), inviteId);
+
+      allow update: if isSignedIn() && (
+        (
+          existing().ownerUid == request.auth.uid
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().projectId == existing().projectId
+          && incoming().recipientEmail == existing().recipientEmail
+          && isValidInvite(incoming(), inviteId)
+        )
+        || (
+          hasVerifiedEmail()
+          && existing().recipientEmail == userEmailLower()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'recipientUid', 'recipientName', 'recipientPhotoURL', 'updatedAt'])
+          && incoming().recipientUid == request.auth.uid
+          && (incoming().status == 'accepted' || incoming().status == 'declined')
+          && isValidInvite(incoming(), inviteId)
+        )
+      );
+
+      allow delete: if isSignedIn() && (
+        resource == null
+        || existing().ownerUid == request.auth.uid
+        || (hasVerifiedEmail() && existing().recipientEmail == userEmailLower())
+      );
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }
-

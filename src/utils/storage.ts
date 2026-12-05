@@ -1,10 +1,22 @@
 import { AppUser, Project } from '../types';
-import { auth, db, doc, setDoc, getDocs, deleteDoc, collection, query, where } from '../firebase';
+import {
+  auth,
+  db,
+  doc,
+  setDoc,
+  updateDoc,
+  getDocs,
+  deleteDoc,
+  collection,
+  query,
+  where,
+  limit,
+} from '../firebase';
 import { fetchServerProjects, saveServerProject, deleteServerProject } from './serverAuth';
 
 const LOCAL_STORAGE_KEY = 'game_planning_notes_projects';
 
-enum OperationType {
+export enum OperationType {
   CREATE = 'create',
   UPDATE = 'update',
   DELETE = 'delete',
@@ -30,7 +42,11 @@ interface FirestoreErrorInfo {
   };
 }
 
-function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
@@ -52,6 +68,41 @@ function handleFirestoreError(error: unknown, operationType: OperationType, path
   throw new Error(JSON.stringify(errInfo));
 }
 
+export const normalizeProjectFromDoc = (id: string, data: Record<string, any>): Project => ({
+  id,
+  userId: data.userId,
+  ownerEmail: data.ownerEmail ?? null,
+  ownerName: data.ownerName ?? null,
+  title: data.title || '제목 없음',
+  elements: Array.isArray(data.elements) ? data.elements : [],
+  connections: Array.isArray(data.connections) ? data.connections : [],
+  camera: data.camera || { x: 0, y: 0, zoom: 1 },
+  invitedEmails: Array.isArray(data.invitedEmails) ? data.invitedEmails : [],
+  collaboratorUids: Array.isArray(data.collaboratorUids) ? data.collaboratorUids : [],
+  collaboratorProfiles: Array.isArray(data.collaboratorProfiles) ? data.collaboratorProfiles : [],
+  createdAt: typeof data.createdAt === 'number' ? data.createdAt : Date.now(),
+  updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : Date.now(),
+});
+
+export const buildOwnerFirestorePayload = (project: Project, user: AppUser) => {
+  const now = Date.now();
+  return {
+    id: project.id,
+    userId: project.userId || user.uid,
+    ownerEmail: project.ownerEmail ?? user.email ?? null,
+    ownerName: project.ownerName ?? user.displayName ?? null,
+    title: (project.title || '제목 없음').slice(0, 200),
+    elements: project.elements || [],
+    connections: project.connections || [],
+    camera: project.camera || { x: 0, y: 0, zoom: 1 },
+    invitedEmails: project.invitedEmails || [],
+    collaboratorUids: project.collaboratorUids || [],
+    collaboratorProfiles: project.collaboratorProfiles || [],
+    createdAt: typeof project.createdAt === 'number' ? project.createdAt : now,
+    updatedAt: typeof project.updatedAt === 'number' ? project.updatedAt : now,
+  };
+};
+
 export const createNewProject = (userId?: string, title?: string): Project => {
   const now = Date.now();
   return {
@@ -67,12 +118,15 @@ export const createNewProject = (userId?: string, title?: string): Project => {
         text: '🎮 새로운 게임 기획을 시작하세요!\n- 하단 툴바에서 [펜] 또는 [텍스트]를 선택하여 아이디어를 자유롭게 그리거나 메모를 작성해보세요.\n- [텍스트 연결] 툴을 누른 뒤 텍스트 2개를 차례로 클릭하면 선으로 서로 연결됩니다.\n- [이동] 툴 선택 시 캔버스를 무한대로 이동 및 확대/축소할 수 있습니다.',
         fontSize: 16,
         color: '#1f2937',
-        bgColor: '#fef08a', // Sticky note yellow
+        bgColor: '#fef08a',
         width: 480,
-      }
+      },
     ],
     connections: [],
     camera: { x: 0, y: 0, zoom: 1 },
+    invitedEmails: [],
+    collaboratorUids: [],
+    collaboratorProfiles: [],
     createdAt: now,
     updatedAt: now,
   };
@@ -109,30 +163,33 @@ export const fetchCloudProjects = async (user: AppUser): Promise<Project[]> => {
 
   const path = 'projects';
   try {
-    const q = query(
+    const ownedQuery = query(
       collection(db, path),
-      where('userId', '==', user.uid)
+      where('userId', '==', user.uid),
+      limit(50)
     );
-    const snapshot = await getDocs(q);
-    const list: Project[] = [];
-    snapshot.forEach((docSnap) => {
-      const data = docSnap.data();
-      list.push({
-        id: docSnap.id,
-        userId: data.userId,
-        title: data.title || '제목 없음',
-        elements: data.elements || [],
-        connections: data.connections || [],
-        camera: data.camera || { x: 0, y: 0, zoom: 1 },
-        createdAt: data.createdAt || Date.now(),
-        updatedAt: data.updatedAt || Date.now(),
-      });
+    const sharedQuery = query(
+      collection(db, path),
+      where('collaboratorUids', 'array-contains', user.uid),
+      limit(50)
+    );
+
+    const [ownedSnap, sharedSnap] = await Promise.all([
+      getDocs(ownedQuery),
+      getDocs(sharedQuery),
+    ]);
+
+    const merged = new Map<string, Project>();
+    ownedSnap.forEach((docSnap) => {
+      merged.set(docSnap.id, normalizeProjectFromDoc(docSnap.id, docSnap.data()));
     });
-    // Sort descending by updatedAt
-    return list.sort((a, b) => b.updatedAt - a.updatedAt);
+    sharedSnap.forEach((docSnap) => {
+      merged.set(docSnap.id, normalizeProjectFromDoc(docSnap.id, docSnap.data()));
+    });
+
+    return Array.from(merged.values()).sort((a, b) => b.updatedAt - a.updatedAt);
   } catch (e) {
     handleFirestoreError(e, OperationType.LIST, path);
-    return [];
   }
 };
 
@@ -143,17 +200,43 @@ export const saveProjectToCloud = async (project: Project, user: AppUser) => {
   }
 
   const path = `projects/${project.id}`;
+  const projectRef = doc(db, 'projects', project.id);
+  const isCollaboratorEdit = Boolean(project.userId && project.userId !== user.uid);
+
+  if (isCollaboratorEdit) {
+    try {
+      await updateDoc(projectRef, {
+        title: (project.title || '제목 없음').slice(0, 200),
+        elements: project.elements || [],
+        connections: project.connections || [],
+        updatedAt: Date.now(),
+      });
+    } catch (e) {
+      handleFirestoreError(e, OperationType.UPDATE, path);
+    }
+    return;
+  }
+
   try {
-    const projectRef = doc(db, 'projects', project.id);
-    const payload = {
-      ...project,
+    // Use targeted updateDoc first so routine canvas saves never clobber concurrent
+    // collaboratorUids / collaboratorProfiles / invitedEmails updates.
+    await updateDoc(projectRef, {
+      title: (project.title || '제목 없음').slice(0, 200),
+      elements: project.elements || [],
       connections: project.connections || [],
-      userId: user.uid,
-      updatedAt: Date.now(),
-    };
-    await setDoc(projectRef, payload, { merge: true });
-  } catch (e) {
-    handleFirestoreError(e, OperationType.WRITE, path);
+      camera: project.camera || { x: 0, y: 0, zoom: 1 },
+      updatedAt: typeof project.updatedAt === 'number' ? project.updatedAt : Date.now(),
+    });
+  } catch (err: any) {
+    if (err?.code === 'not-found') {
+      try {
+        await setDoc(projectRef, buildOwnerFirestorePayload(project, user));
+      } catch (createErr) {
+        handleFirestoreError(createErr, OperationType.CREATE, path);
+      }
+    } else {
+      handleFirestoreError(err, OperationType.WRITE, path);
+    }
   }
 };
 

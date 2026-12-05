@@ -1,5 +1,5 @@
 import React, { useRef, useState, useEffect, useCallback } from 'react';
-import { CanvasElement, Camera, ToolType, PathElement, TextElement, Point, NoteConnection } from '../types';
+import { CanvasElement, Camera, ToolType, PathElement, TextElement, Point, NoteConnection, CollaboratorCursor } from '../types';
 import { Trash2, Move, Edit2, GripHorizontal, Link2, X, LocateFixed } from 'lucide-react';
 
 interface InfiniteCanvasProps {
@@ -16,6 +16,8 @@ interface InfiniteCanvasProps {
   eraserMode?: 'stroke' | 'partial';
   eraserSize?: number;
   gridStyle: 'dots' | 'graph' | 'none';
+  remoteCursors?: CollaboratorCursor[];
+  onPointerWorldMove?: (pos: Point) => void;
   onUpdateElements: (elements: CanvasElement[]) => void;
   onToggleConnection?: (fromId: string, toId: string) => void;
   onDeleteConnection?: (connectionId: string) => void;
@@ -38,6 +40,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   eraserMode = 'stroke',
   eraserSize = 20,
   gridStyle,
+  remoteCursors = [],
+  onPointerWorldMove,
   onUpdateElements,
   onToggleConnection,
   onDeleteConnection,
@@ -419,6 +423,9 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
 
   // Handle Pointer Move
   const handlePointerMove = (e: React.PointerEvent) => {
+    const world = screenToWorld(e.clientX, e.clientY);
+    onPointerWorldMove?.(world);
+
     if (isPanning) {
       onUpdateCamera({
         ...camera,
@@ -427,8 +434,6 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       });
       return;
     }
-
-    const world = screenToWorld(e.clientX, e.clientY);
 
     if (currentTool === 'connect' && selectedConnectNoteId) {
       setPointerWorldPos(world);
@@ -999,6 +1004,52 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             </div>
           );
         })}
+
+        {/* Remote Collaborator Live Mouse Cursors */}
+        {remoteCursors.map((cursor) => (
+          <div
+            key={cursor.uid}
+            data-testid={`remote-cursor-${cursor.uid}`}
+            className="absolute pointer-events-none z-30"
+            style={{
+              left: `${cursor.x}px`,
+              top: `${cursor.y}px`,
+              transform: `scale(${1 / camera.zoom})`,
+              transformOrigin: '0 0',
+              transition: 'left 90ms linear, top 90ms linear',
+            }}
+          >
+            <svg
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              className="drop-shadow-md -translate-x-[2px] -translate-y-[2px]"
+            >
+              <path
+                d="M4 3L11.2 20.5L13.8 13.8L20.5 11.2L4 3Z"
+                fill={cursor.color}
+                stroke="#ffffff"
+                strokeWidth="2"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <div
+              className="ml-3.5 -mt-1 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-bold text-white shadow-lg whitespace-nowrap border border-white/30"
+              style={{ backgroundColor: cursor.color }}
+            >
+              {cursor.photoURL && (
+                <img
+                  src={cursor.photoURL}
+                  alt={cursor.displayName}
+                  className="w-3.5 h-3.5 rounded-full object-cover border border-white/50"
+                  referrerPolicy="no-referrer"
+                />
+              )}
+              <span>{cursor.displayName || cursor.email.split('@')[0]}</span>
+            </div>
+          </div>
+        ))}
       </div>
     </div>
   );
