@@ -7,7 +7,6 @@ import {
   Point,
   TextElement,
 } from '../types';
-import { Map as MapIcon, Maximize2, Minimize2, RotateCcw } from 'lucide-react';
 
 interface MinimapProps {
   elements: CanvasElement[];
@@ -26,8 +25,7 @@ interface WorldMapping {
   scale: number;
   offsetX: number;
   offsetY: number;
-  mapW: number;
-  mapH: number;
+  size: number;
 }
 
 export const Minimap: React.FC<MinimapProps> = ({
@@ -41,12 +39,10 @@ export const Minimap: React.FC<MinimapProps> = ({
   onUpdateCamera,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [isCollapsed, setIsCollapsed] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
 
   const isCompact = screenSize.width > 0 && screenSize.width < 640;
-  const mapW = isCompact ? 156 : 204;
-  const mapH = isCompact ? 100 : 130;
+  const size = isCompact ? 116 : 152;
 
   const leftInset = isSidebarOpen && screenSize.width >= 1024 ? 320 : 0;
   const visibleW = Math.max(120, (screenSize.width || window.innerWidth) - leftInset);
@@ -72,7 +68,7 @@ export const Minimap: React.FC<MinimapProps> = ({
     [cardSizes]
   );
 
-  // Compute combined world bounds covering all elements, cursors, and current viewport
+  // Compute combined world bounds mapped into the inscribed safe area of the circular minimap
   const computedMapping = useMemo((): WorldMapping => {
     let minX = viewportWorld.x;
     let minY = viewportWorld.y;
@@ -104,24 +100,24 @@ export const Minimap: React.FC<MinimapProps> = ({
     });
 
     const rawW = Math.max(1200, maxX - minX);
-    const rawH = Math.max(800, maxY - minY);
+    const rawH = Math.max(1200, maxY - minY);
     const cx = (minX + maxX) / 2;
     const cy = (minY + maxY) / 2;
 
-    const paddedW = rawW * 1.25;
-    const paddedH = rawH * 1.25;
+    const paddedW = rawW * 1.18;
+    const paddedH = rawH * 1.18;
     const worldMinX = cx - paddedW / 2;
     const worldMinY = cy - paddedH / 2;
 
-    const innerPad = 6;
-    const availW = mapW - innerPad * 2;
-    const availH = mapH - innerPad * 2;
-    const scale = Math.min(availW / paddedW, availH / paddedH);
+    // Keep content inside the inscribed square of the circle (radius * sqrt(2))
+    const innerPad = Math.round(size * 0.15);
+    const avail = size - innerPad * 2;
+    const scale = Math.min(avail / paddedW, avail / paddedH);
 
     const drawW = paddedW * scale;
     const drawH = paddedH * scale;
-    const offsetX = innerPad + (availW - drawW) / 2;
-    const offsetY = innerPad + (availH - drawH) / 2;
+    const offsetX = innerPad + (avail - drawW) / 2;
+    const offsetY = innerPad + (avail - drawH) / 2;
 
     return {
       minX: worldMinX,
@@ -129,10 +125,9 @@ export const Minimap: React.FC<MinimapProps> = ({
       scale,
       offsetX,
       offsetY,
-      mapW,
-      mapH,
+      size,
     };
-  }, [elements, remoteCursors, viewportWorld, getCardRect, mapW, mapH]);
+  }, [elements, remoteCursors, viewportWorld, getCardRect, size]);
 
   // Freeze mapping during active minimap drag so viewport dragging stays linear and jitter-free
   const dragMappingRef = useRef<WorldMapping | null>(null);
@@ -140,22 +135,29 @@ export const Minimap: React.FC<MinimapProps> = ({
 
   const activeMapping = isDragging && dragMappingRef.current ? dragMappingRef.current : computedMapping;
 
-  // Render minimap canvas
+  // Render circular minimap canvas
   useEffect(() => {
-    if (isCollapsed) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
     const dpr = window.devicePixelRatio || 1;
-    canvas.width = mapW * dpr;
-    canvas.height = mapH * dpr;
+    canvas.width = size * dpr;
+    canvas.height = size * dpr;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    // Light crisp paper surface
+    ctx.clearRect(0, 0, size, size);
+
+    // Clip to circle
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(size / 2, size / 2, size / 2, 0, Math.PI * 2);
+    ctx.clip();
+
+    // Soft light canvas background
     ctx.fillStyle = '#f8fafc';
-    ctx.fillRect(0, 0, mapW, mapH);
+    ctx.fillRect(0, 0, size, size);
 
     const { minX, minY, scale, offsetX, offsetY } = activeMapping;
     const toMapX = (wx: number) => offsetX + (wx - minX) * scale;
@@ -168,16 +170,16 @@ export const Minimap: React.FC<MinimapProps> = ({
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
     ctx.lineWidth = 1;
     ctx.setLineDash([2, 3]);
-    if (ox >= 0 && ox <= mapW) {
+    if (ox >= 0 && ox <= size) {
       ctx.beginPath();
       ctx.moveTo(ox, 0);
-      ctx.lineTo(ox, mapH);
+      ctx.lineTo(ox, size);
       ctx.stroke();
     }
-    if (oy >= 0 && oy <= mapH) {
+    if (oy >= 0 && oy <= size) {
       ctx.beginPath();
       ctx.moveTo(0, oy);
-      ctx.lineTo(mapW, oy);
+      ctx.lineTo(size, oy);
       ctx.stroke();
     }
     ctx.restore();
@@ -211,7 +213,7 @@ export const Minimap: React.FC<MinimapProps> = ({
       const isWhite = el.strokeColor.toLowerCase() === '#ffffff';
       ctx.beginPath();
       ctx.strokeStyle = isWhite ? '#94a3b8' : el.strokeColor;
-      ctx.lineWidth = Math.max(1.1, Math.min(3, el.strokeWidth * scale));
+      ctx.lineWidth = Math.max(1.1, Math.min(2.8, el.strokeWidth * scale));
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.moveTo(toMapX(el.points[0].x), toMapY(el.points[0].y));
@@ -265,10 +267,10 @@ export const Minimap: React.FC<MinimapProps> = ({
     ctx.strokeStyle = '#4f46e5';
     ctx.lineWidth = 1.5;
     ctx.strokeRect(vx, vy, vw, vh);
+
+    ctx.restore();
   }, [
-    isCollapsed,
-    mapW,
-    mapH,
+    size,
     activeMapping,
     elements,
     connections,
@@ -363,82 +365,6 @@ export const Minimap: React.FC<MinimapProps> = ({
     onUpdateCamera({ x: newX, y: newY, zoom: newZoom });
   };
 
-  const handleFitAllElements = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (elements.length === 0) {
-      onUpdateCamera({ x: leftInset, y: 0, zoom: 1 });
-      return;
-    }
-
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-
-    elements.forEach((el) => {
-      if (el.type === 'text') {
-        const r = getCardRect(el);
-        minX = Math.min(minX, r.x);
-        minY = Math.min(minY, r.y);
-        maxX = Math.max(maxX, r.x + r.width);
-        maxY = Math.max(maxY, r.y + r.height);
-      } else if (el.type === 'path' && el.points.length > 0) {
-        el.points.forEach((p) => {
-          minX = Math.min(minX, p.x);
-          minY = Math.min(minY, p.y);
-          maxX = Math.max(maxX, p.x);
-          maxY = Math.max(maxY, p.y);
-        });
-      }
-    });
-
-    if (minX === Infinity) {
-      onUpdateCamera({ x: leftInset, y: 0, zoom: 1 });
-      return;
-    }
-
-    const boxW = Math.max(160, maxX - minX);
-    const boxH = Math.max(120, maxY - minY);
-    const cx = (minX + maxX) / 2;
-    const cy = (minY + maxY) / 2;
-    const availW = Math.max(240, visibleW - 120);
-    const availH = Math.max(200, visibleH - 180);
-    const targetZoom = Math.max(0.15, Math.min(1.2, Math.min(availW / boxW, availH / boxH)));
-
-    onUpdateCamera({
-      x: leftInset + visibleW / 2 - cx * targetZoom,
-      y: visibleH / 2 - cy * targetZoom,
-      zoom: targetZoom,
-    });
-  };
-
-  const handleResetOrigin = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    onUpdateCamera({ x: leftInset, y: 0, zoom: 1 });
-  };
-
-  if (isCollapsed) {
-    return (
-      <div
-        id="canvas-minimap-collapsed"
-        onPointerDown={(e) => e.stopPropagation()}
-        onWheel={(e) => e.stopPropagation()}
-        className="fixed bottom-20 right-3 xl:bottom-4 xl:right-4 z-20"
-      >
-        <button
-          type="button"
-          id="minimap-expand-btn"
-          onClick={() => setIsCollapsed(false)}
-          className="bg-slate-900/95 hover:bg-slate-800 text-slate-100 px-3 py-2 rounded-xl shadow-xl border border-slate-700/80 backdrop-blur-md flex items-center gap-1.5 text-xs font-semibold transition-all whitespace-nowrap"
-          title="미니맵 열기"
-        >
-          <MapIcon className="w-4 h-4 text-indigo-400" />
-          <span>미니맵</span>
-        </button>
-      </div>
-    );
-  }
-
   return (
     <div
       id="canvas-minimap"
@@ -446,60 +372,21 @@ export const Minimap: React.FC<MinimapProps> = ({
       onPointerMove={(e) => e.stopPropagation()}
       onPointerUp={(e) => e.stopPropagation()}
       onWheel={handleMinimapWheel}
-      className="fixed bottom-20 right-3 xl:bottom-4 xl:right-4 z-20 bg-slate-900/95 text-slate-100 p-2 rounded-2xl shadow-2xl border border-slate-700/80 backdrop-blur-md flex flex-col gap-1.5 select-none"
+      style={{ width: `${size}px`, height: `${size}px` }}
+      className="fixed bottom-20 right-3 xl:bottom-4 xl:right-4 z-20 rounded-full overflow-hidden shadow-2xl border-2 border-slate-800/90 ring-2 ring-indigo-500/30 bg-slate-50 select-none"
+      title="클릭하거나 드래그하여 캔버스 위치 이동"
     >
-      {/* Header Controls */}
-      <div className="flex items-center justify-between gap-2 px-0.5">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <MapIcon className="w-3.5 h-3.5 text-indigo-400 flex-shrink-0" />
-          <span className="text-[11px] font-bold text-slate-100 whitespace-nowrap">미니맵</span>
-          <span className="text-[10px] font-mono tabular-nums text-slate-400 whitespace-nowrap">
-            {Math.round(camera.zoom * 100)}%
-          </span>
-        </div>
-        <div className="flex items-center gap-0.5 flex-shrink-0">
-          <button
-            type="button"
-            id="minimap-fit-btn"
-            onClick={handleFitAllElements}
-            className="p-1 rounded-lg hover:bg-slate-800 text-slate-300 hover:text-indigo-300 transition-colors"
-            title="전체 작업물 한눈에 보기"
-          >
-            <Maximize2 className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            id="minimap-origin-btn"
-            onClick={handleResetOrigin}
-            className="p-1 rounded-lg hover:bg-slate-800 text-slate-300 hover:text-indigo-300 transition-colors"
-            title="시작 위치(100%)로 이동"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            id="minimap-collapse-btn"
-            onClick={() => setIsCollapsed(true)}
-            className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition-colors"
-            title="미니맵 접기"
-          >
-            <Minimize2 className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
-
-      {/* Interactive Minimap Viewport Canvas */}
       <canvas
         ref={canvasRef}
         id="minimap-canvas"
-        width={mapW}
-        height={mapH}
-        style={{ width: `${mapW}px`, height: `${mapH}px` }}
+        width={size}
+        height={size}
+        style={{ width: `${size}px`, height: `${size}px` }}
         onPointerDown={handleMinimapPointerDown}
         onPointerMove={handleMinimapPointerMove}
         onPointerUp={handleMinimapPointerUp}
         onPointerCancel={handleMinimapPointerUp}
-        className={`rounded-xl border border-slate-700/70 touch-none block ${
+        className={`block rounded-full touch-none ${
           isDragging ? 'cursor-grabbing' : 'cursor-grab'
         }`}
       />
