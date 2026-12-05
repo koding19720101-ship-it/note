@@ -148,9 +148,7 @@ service cloud.firestore {
 
       allow list: if isSignedIn() && (
         existing().userId == request.auth.uid
-        || (('collaboratorUids' in existing())
-          && existing().collaboratorUids is list
-          && (request.auth.uid in existing().collaboratorUids))
+        || (request.auth.uid in existing().collaboratorUids)
       );
 
       allow create: if isSignedIn()

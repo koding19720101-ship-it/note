@@ -120,7 +120,7 @@ export const subscribeToUserProjects = (
   let sharedInitialized = false;
 
   const emitMerged = (hasPendingWrites: boolean) => {
-    if (!ownedInitialized && !sharedInitialized) return;
+    if (!ownedInitialized || !sharedInitialized) return;
     const combined = new Map<string, Project>();
     sharedMap.forEach((proj, id) => combined.set(id, proj));
     ownedMap.forEach((proj, id) => combined.set(id, proj));
