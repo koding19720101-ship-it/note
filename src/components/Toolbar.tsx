@@ -16,7 +16,8 @@ import {
   Palette,
   Minus,
   LocateFixed,
-  Focus
+  Focus,
+  LassoSelect
 } from 'lucide-react';
 
 interface ToolbarProps {
@@ -135,6 +136,21 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         >
           <Hand className="w-4 h-4" />
           <span className="hidden sm:inline">이동</span>
+        </button>
+
+        {/* Lasso Selection Tool */}
+        <button
+          onClick={() => onSelectTool('lasso')}
+          id="tool-lasso-btn"
+          className={`p-2 sm:p-2.5 rounded-xl font-medium text-xs flex items-center gap-1.5 transition-all flex-shrink-0 ${
+            currentTool === 'lasso'
+              ? 'bg-indigo-600 text-white shadow-md shadow-indigo-900/40 ring-2 ring-indigo-400'
+              : 'hover:bg-slate-800 text-slate-300 hover:text-white'
+          }`}
+          title="올가미 툴 (원하는 영역을 감싸 선택·이동·복제·삭제)"
+        >
+          <LassoSelect className="w-4 h-4" />
+          <span className="hidden sm:inline">올가미</span>
         </button>
 
         {/* Pen Tool */}
@@ -437,6 +453,16 @@ export const Toolbar: React.FC<ToolbarProps> = ({
           <Link2 className="w-4 h-4 text-indigo-400 flex-shrink-0 animate-pulse" />
           <span className="text-slate-200 font-medium whitespace-nowrap">
             텍스트 2개를 차례로 누르면 선으로 연결됩니다. <span className="text-slate-400">(연결된 두 텍스트를 다시 누르거나 선 위 ✕ 클릭 시 해제)</span>
+          </span>
+        </div>
+      )}
+
+      {/* Sub-toolbar for Lasso Tool Guidance */}
+      {currentTool === 'lasso' && (
+        <div className="pointer-events-auto bg-slate-900/95 text-slate-100 px-3.5 py-2.5 rounded-2xl shadow-xl border border-indigo-500/60 backdrop-blur-md flex items-center gap-2.5 max-w-full overflow-x-auto custom-scrollbar animate-in fade-in slide-in-from-bottom-2 text-xs">
+          <LassoSelect className="w-4 h-4 text-indigo-400 flex-shrink-0" />
+          <span className="text-slate-200 font-medium whitespace-nowrap">
+            원하는 드로잉과 메모를 올가미로 감싸 선택하세요. <span className="text-slate-400">(선택 영역 드래그로 이동 · 복제 · Delete 삭제)</span>
           </span>
         </div>
       )}

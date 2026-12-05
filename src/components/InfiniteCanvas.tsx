@@ -1,6 +1,113 @@
-import React, { useRef, useState, useEffect, useCallback } from 'react';
+import React, { useRef, useState, useEffect, useCallback, useMemo } from 'react';
 import { CanvasElement, Camera, ToolType, PathElement, TextElement, Point, NoteConnection, CollaboratorCursor } from '../types';
-import { Trash2, Move, Edit2, GripHorizontal, Link2, X, LocateFixed } from 'lucide-react';
+import { Trash2, Move, Edit2, GripHorizontal, Link2, X, LocateFixed, Copy } from 'lucide-react';
+
+interface RectBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+const isPointInRect = (p: Point, r: RectBox): boolean =>
+  p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height;
+
+const isPointInPolygon = (p: Point, polygon: Point[]): boolean => {
+  if (polygon.length < 3) return false;
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const xi = polygon[i].x;
+    const yi = polygon[i].y;
+    const xj = polygon[j].x;
+    const yj = polygon[j].y;
+    const intersect =
+      yi > p.y !== yj > p.y &&
+      p.x < ((xj - xi) * (p.y - yi)) / (yj - yi || 1e-9) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+};
+
+const ccw = (a: Point, b: Point, c: Point): number =>
+  (c.y - a.y) * (b.x - a.x) - (b.y - a.y) * (c.x - a.x);
+
+const onSegment = (a: Point, b: Point, p: Point): boolean =>
+  p.x <= Math.max(a.x, b.x) &&
+  p.x >= Math.min(a.x, b.x) &&
+  p.y <= Math.max(a.y, b.y) &&
+  p.y >= Math.min(a.y, b.y);
+
+const segmentsIntersect = (a: Point, b: Point, c: Point, d: Point): boolean => {
+  const d1 = ccw(c, d, a);
+  const d2 = ccw(c, d, b);
+  const d3 = ccw(a, b, c);
+  const d4 = ccw(a, b, d);
+  if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) {
+    return true;
+  }
+  if (d1 === 0 && onSegment(c, d, a)) return true;
+  if (d2 === 0 && onSegment(c, d, b)) return true;
+  if (d3 === 0 && onSegment(a, b, c)) return true;
+  if (d4 === 0 && onSegment(a, b, d)) return true;
+  return false;
+};
+
+const segmentIntersectsRect = (a: Point, b: Point, r: RectBox): boolean => {
+  if (isPointInRect(a, r) || isPointInRect(b, r)) return true;
+  const tl = { x: r.x, y: r.y };
+  const tr = { x: r.x + r.width, y: r.y };
+  const br = { x: r.x + r.width, y: r.y + r.height };
+  const bl = { x: r.x, y: r.y + r.height };
+  return (
+    segmentsIntersect(a, b, tl, tr) ||
+    segmentsIntersect(a, b, tr, br) ||
+    segmentsIntersect(a, b, br, bl) ||
+    segmentsIntersect(a, b, bl, tl)
+  );
+};
+
+const polygonIntersectsRect = (polygon: Point[], r: RectBox): boolean => {
+  if (polygon.length === 0) return false;
+  const corners = [
+    { x: r.x, y: r.y },
+    { x: r.x + r.width, y: r.y },
+    { x: r.x + r.width, y: r.y + r.height },
+    { x: r.x, y: r.y + r.height },
+    { x: r.x + r.width / 2, y: r.y + r.height / 2 },
+  ];
+  if (corners.some((c) => isPointInPolygon(c, polygon))) return true;
+  if (polygon.some((p) => isPointInRect(p, r))) return true;
+  for (let i = 0; i < polygon.length; i++) {
+    const a = polygon[i];
+    const b = polygon[(i + 1) % polygon.length];
+    if (segmentIntersectsRect(a, b, r)) return true;
+  }
+  return false;
+};
+
+const polygonIntersectsPath = (polygon: Point[], points: Point[]): boolean => {
+  if (polygon.length === 0 || points.length === 0) return false;
+  if (points.some((p) => isPointInPolygon(p, polygon))) return true;
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i];
+    const b = points[i + 1];
+    for (let j = 0; j < polygon.length; j++) {
+      const c = polygon[j];
+      const d = polygon[(j + 1) % polygon.length];
+      if (segmentsIntersect(a, b, c, d)) return true;
+    }
+  }
+  return false;
+};
+
+const distToSegment = (p: Point, a: Point, b: Point): number => {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) return Math.hypot(p.x - a.x, p.y - a.y);
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq));
+  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+};
 
 interface InfiniteCanvasProps {
   elements: CanvasElement[];
@@ -76,6 +183,14 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   const [cardSizes, setCardSizes] = useState<Record<string, { width: number; height: number }>>({});
   const cardElementsRef = useRef<Record<string, HTMLDivElement | null>>({});
 
+  // Lasso selection state
+  const [lassoPoints, setLassoPoints] = useState<Point[]>([]);
+  const [isDrawingLasso, setIsDrawingLasso] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [isDraggingSelection, setIsDraggingSelection] = useState(false);
+  const [selectionDragStart, setSelectionDragStart] = useState<Point>({ x: 0, y: 0 });
+  const [selectionDragDelta, setSelectionDragDelta] = useState<Point>({ x: 0, y: 0 });
+
   // Measure actual rendered sizes of text cards so connection lines attach cleanly to edges
   useEffect(() => {
     const observer = new ResizeObserver((entries) => {
@@ -105,7 +220,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     return () => observer.disconnect();
   }, [elements]);
 
-  // Clear connection selection and editing state when switching tools
+  // Clear connection & lasso state when switching tools
   useEffect(() => {
     if (currentTool !== 'connect') {
       setSelectedConnectNoteId(null);
@@ -114,7 +229,26 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     } else {
       setEditingTextId(null);
     }
+    if (currentTool !== 'lasso') {
+      setLassoPoints([]);
+      setIsDrawingLasso(false);
+      setSelectedIds([]);
+      setIsDraggingSelection(false);
+      setSelectionDragDelta({ x: 0, y: 0 });
+    } else {
+      setEditingTextId(null);
+    }
   }, [currentTool]);
+
+  // Prune selectedIds if underlying elements are deleted or undone
+  useEffect(() => {
+    if (selectedIds.length === 0) return;
+    const validIds = new Set(elements.map((e) => e.id));
+    const pruned = selectedIds.filter((id) => validIds.has(id));
+    if (pruned.length !== selectedIds.length) {
+      setSelectedIds(pruned);
+    }
+  }, [elements, selectedIds]);
 
   // State to track screen size for canvas redraw & off-screen collaborator cursor indicators
   const [screenSize, setScreenSize] = useState({ width: window.innerWidth, height: window.innerHeight });
@@ -141,14 +275,73 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     };
   }, []);
 
-  // Track spacebar for quick panning & Escape to cancel connection selection
+  // Delete or duplicate currently selected lasso elements
+  const handleDeleteSelected = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    const selectedSet = new Set(selectedIds);
+    onUpdateElements(elements.filter((el) => !selectedSet.has(el.id)));
+    setSelectedIds([]);
+    setIsDraggingSelection(false);
+    setSelectionDragDelta({ x: 0, y: 0 });
+  }, [selectedIds, elements, onUpdateElements]);
+
+  const handleDuplicateSelected = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    const selectedSet = new Set(selectedIds);
+    const offset = 28;
+    const clones: CanvasElement[] = [];
+    const newIds: string[] = [];
+
+    elements.forEach((el) => {
+      if (!selectedSet.has(el.id)) return;
+      if (el.type === 'path') {
+        const newId = 'path_' + Math.random().toString(36).substring(2, 9);
+        clones.push({
+          ...el,
+          id: newId,
+          points: el.points.map((p) => ({ x: p.x + offset, y: p.y + offset })),
+        });
+        newIds.push(newId);
+      } else {
+        const newId = 'txt_' + Math.random().toString(36).substring(2, 9);
+        clones.push({
+          ...el,
+          id: newId,
+          x: el.x + offset,
+          y: el.y + offset,
+        });
+        newIds.push(newId);
+      }
+    });
+
+    if (clones.length > 0) {
+      onUpdateElements([...elements, ...clones]);
+      setSelectedIds(newIds);
+    }
+  }, [selectedIds, elements, onUpdateElements]);
+
+  // Track spacebar for quick panning & Escape / Delete / Ctrl+D for lasso selection
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'Space' && !['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) {
+      if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) {
+        return;
+      }
+      if (e.code === 'Space') {
         setIsSpacePressed(true);
       } else if (e.code === 'Escape') {
         setSelectedConnectNoteId(null);
         setHoveredConnectTargetId(null);
+        setSelectedIds([]);
+        setLassoPoints([]);
+        setIsDrawingLasso(false);
+        setIsDraggingSelection(false);
+        setSelectionDragDelta({ x: 0, y: 0 });
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && currentTool === 'lasso' && selectedIds.length > 0) {
+        e.preventDefault();
+        handleDeleteSelected();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && currentTool === 'lasso' && selectedIds.length > 0) {
+        e.preventDefault();
+        handleDuplicateSelected();
       }
     };
     const handleKeyUp = (e: KeyboardEvent) => {
@@ -162,7 +355,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
     };
-  }, []);
+  }, [currentTool, selectedIds, handleDeleteSelected, handleDuplicateSelected]);
 
   // Convert Screen Coordinates to World Coordinates
   const screenToWorld = useCallback(
@@ -306,22 +499,45 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       }
     }
 
-    // 2. Render Saved Pen Path Elements
+    // 2. Render Saved Pen Path Elements (with live lasso drag offset & selection highlight)
+    const selectedSet = new Set(selectedIds);
+    const dx = isDraggingSelection ? selectionDragDelta.x : 0;
+    const dy = isDraggingSelection ? selectionDragDelta.y : 0;
+
     elements.forEach((el) => {
       if (el.type === 'path' && el.points.length > 0) {
+        const isSelected = selectedSet.has(el.id);
+        const ox = isSelected ? dx : 0;
+        const oy = isSelected ? dy : 0;
+
+        if (isSelected) {
+          ctx.beginPath();
+          ctx.strokeStyle = 'rgba(99, 102, 241, 0.28)';
+          ctx.lineWidth = el.strokeWidth + 8 / camera.zoom;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.moveTo(el.points[0].x + ox, el.points[0].y + oy);
+          for (let i = 1; i < el.points.length; i++) {
+            const p1 = el.points[i - 1];
+            const p2 = el.points[i];
+            ctx.quadraticCurveTo(p1.x + ox, p1.y + oy, (p1.x + p2.x) / 2 + ox, (p1.y + p2.y) / 2 + oy);
+          }
+          ctx.stroke();
+        }
+
         ctx.beginPath();
         ctx.strokeStyle = el.strokeColor;
         ctx.lineWidth = el.strokeWidth;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
 
-        ctx.moveTo(el.points[0].x, el.points[0].y);
+        ctx.moveTo(el.points[0].x + ox, el.points[0].y + oy);
         for (let i = 1; i < el.points.length; i++) {
           const p1 = el.points[i - 1];
           const p2 = el.points[i];
-          const midX = (p1.x + p2.x) / 2;
-          const midY = (p1.y + p2.y) / 2;
-          ctx.quadraticCurveTo(p1.x, p1.y, midX, midY);
+          const midX = (p1.x + p2.x) / 2 + ox;
+          const midY = (p1.y + p2.y) / 2 + oy;
+          ctx.quadraticCurveTo(p1.x + ox, p1.y + oy, midX, midY);
         }
         ctx.stroke();
       }
@@ -346,7 +562,25 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       ctx.stroke();
     }
 
-    // 4. Render Eraser Circle Cursor Overlay
+    // 4. Render Active Lasso Polygon Overlay
+    if (currentTool === 'lasso' && isDrawingLasso && lassoPoints.length > 1) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(lassoPoints[0].x, lassoPoints[0].y);
+      for (let i = 1; i < lassoPoints.length; i++) {
+        ctx.lineTo(lassoPoints[i].x, lassoPoints[i].y);
+      }
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(99, 102, 241, 0.12)';
+      ctx.fill();
+      ctx.strokeStyle = '#4f46e5';
+      ctx.lineWidth = 2 / camera.zoom;
+      ctx.setLineDash([6 / camera.zoom, 4 / camera.zoom]);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 5. Render Eraser Circle Cursor Overlay
     if (currentTool === 'eraser' && eraserCursorPos) {
       const radius = eraserSize / (2 * camera.zoom);
       ctx.beginPath();
@@ -361,7 +595,22 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     }
 
     ctx.restore();
-  }, [elements, camera, currentPath, strokeColor, strokeWidth, gridStyle, currentTool, eraserCursorPos, eraserSize]);
+  }, [
+    elements,
+    camera,
+    currentPath,
+    strokeColor,
+    strokeWidth,
+    gridStyle,
+    currentTool,
+    eraserCursorPos,
+    eraserSize,
+    selectedIds,
+    isDraggingSelection,
+    selectionDragDelta,
+    isDrawingLasso,
+    lassoPoints,
+  ]);
 
   // Handle Mouse Wheel Zoom
   const handleWheel = (e: React.WheelEvent) => {
@@ -379,6 +628,59 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     onUpdateCamera({ x: newX, y: newY, zoom: newZoom });
   };
 
+  // Helper: get rectangle geometry for a text element
+  const getCardRect = useCallback(
+    (el: TextElement, delta: Point = { x: 0, y: 0 }) => {
+      const measured = cardSizes[el.id];
+      const width = measured?.width || el.width || 260;
+      const height = measured?.height || el.height || 110;
+      const x = el.x + delta.x;
+      const y = el.y + delta.y;
+      return { x, y, width, height, cx: x + width / 2, cy: y + height / 2 };
+    },
+    [cardSizes]
+  );
+
+  // Combined bounding box for currently selected lasso elements
+  const selectionBounds = useMemo(() => {
+    if (currentTool !== 'lasso' || selectedIds.length === 0) return null;
+    const selectedSet = new Set(selectedIds);
+    const dx = isDraggingSelection ? selectionDragDelta.x : 0;
+    const dy = isDraggingSelection ? selectionDragDelta.y : 0;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+
+    elements.forEach((el) => {
+      if (!selectedSet.has(el.id)) return;
+      if (el.type === 'text') {
+        const r = getCardRect(el, { x: dx, y: dy });
+        minX = Math.min(minX, r.x);
+        minY = Math.min(minY, r.y);
+        maxX = Math.max(maxX, r.x + r.width);
+        maxY = Math.max(maxY, r.y + r.height);
+      } else if (el.type === 'path' && el.points.length > 0) {
+        const halfStroke = Math.max(4, el.strokeWidth / 2);
+        el.points.forEach((p) => {
+          minX = Math.min(minX, p.x + dx - halfStroke);
+          minY = Math.min(minY, p.y + dy - halfStroke);
+          maxX = Math.max(maxX, p.x + dx + halfStroke);
+          maxY = Math.max(maxY, p.y + dy + halfStroke);
+        });
+      }
+    });
+
+    if (minX === Infinity) return null;
+    const pad = 10 / Math.max(0.5, camera.zoom);
+    return {
+      x: minX - pad,
+      y: minY - pad,
+      width: Math.max(24, maxX - minX + pad * 2),
+      height: Math.max(24, maxY - minY + pad * 2),
+    };
+  }, [currentTool, selectedIds, elements, getCardRect, isDraggingSelection, selectionDragDelta, camera.zoom]);
+
   // Handle Pointer Down
   const handlePointerDown = (e: React.PointerEvent) => {
     try {
@@ -395,7 +697,17 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     const world = screenToWorld(e.clientX, e.clientY);
     onPointerWorldMove?.(world);
 
-    if (currentTool === 'pen') {
+    if (currentTool === 'lasso') {
+      if (selectionBounds && isPointInRect(world, selectionBounds)) {
+        setIsDraggingSelection(true);
+        setSelectionDragStart(world);
+        setSelectionDragDelta({ x: 0, y: 0 });
+      } else {
+        setSelectedIds([]);
+        setIsDrawingLasso(true);
+        setLassoPoints([world]);
+      }
+    } else if (currentTool === 'pen') {
       setIsMouseDown(true);
       setCurrentPath([world]);
     } else if (currentTool === 'text') {
@@ -438,6 +750,26 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         y: e.clientY - panStart.y,
       });
       return;
+    }
+
+    if (currentTool === 'lasso') {
+      if (isDraggingSelection) {
+        setSelectionDragDelta({
+          x: world.x - selectionDragStart.x,
+          y: world.y - selectionDragStart.y,
+        });
+        return;
+      }
+      if (isDrawingLasso) {
+        setLassoPoints((prev) => {
+          const last = prev[prev.length - 1];
+          if (last && Math.hypot(world.x - last.x, world.y - last.y) < 3 / camera.zoom) {
+            return prev;
+          }
+          return [...prev, world];
+        });
+        return;
+      }
     }
 
     if (currentTool === 'connect' && selectedConnectNoteId) {
@@ -489,6 +821,87 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       setDraggedTextId(null);
     }
 
+    if (currentTool === 'lasso') {
+      if (isDraggingSelection) {
+        if (Math.hypot(selectionDragDelta.x, selectionDragDelta.y) > 0.5) {
+          const selectedSet = new Set(selectedIds);
+          const dx = selectionDragDelta.x;
+          const dy = selectionDragDelta.y;
+          const updated = elements.map((el) => {
+            if (!selectedSet.has(el.id)) return el;
+            if (el.type === 'text') {
+              return { ...el, x: el.x + dx, y: el.y + dy };
+            }
+            return {
+              ...el,
+              points: el.points.map((p) => ({ x: p.x + dx, y: p.y + dy })),
+            };
+          });
+          onUpdateElements(updated);
+        }
+        setIsDraggingSelection(false);
+        setSelectionDragDelta({ x: 0, y: 0 });
+      } else if (isDrawingLasso) {
+        let minLx = Infinity;
+        let minLy = Infinity;
+        let maxLx = -Infinity;
+        let maxLy = -Infinity;
+        lassoPoints.forEach((p) => {
+          minLx = Math.min(minLx, p.x);
+          minLy = Math.min(minLy, p.y);
+          maxLx = Math.max(maxLx, p.x);
+          maxLy = Math.max(maxLy, p.y);
+        });
+        const span = lassoPoints.length > 0 ? Math.hypot(maxLx - minLx, maxLy - minLy) : 0;
+        const tapCenter = lassoPoints[0];
+
+        const matchedIds: string[] = [];
+        if (lassoPoints.length >= 3 && span >= 8 / camera.zoom) {
+          elements.forEach((el) => {
+            if (el.type === 'text') {
+              if (polygonIntersectsRect(lassoPoints, getCardRect(el))) {
+                matchedIds.push(el.id);
+              }
+            } else if (el.type === 'path') {
+              if (polygonIntersectsPath(lassoPoints, el.points)) {
+                matchedIds.push(el.id);
+              }
+            }
+          });
+        } else if (tapCenter) {
+          // Single click / tap hit-test with lasso tool
+          const hitRadius = 14 / camera.zoom;
+          for (let i = elements.length - 1; i >= 0; i--) {
+            const el = elements[i];
+            if (el.type === 'text') {
+              if (isPointInRect(tapCenter, getCardRect(el))) {
+                matchedIds.push(el.id);
+                break;
+              }
+            } else if (el.type === 'path' && el.points.length > 0) {
+              const r = hitRadius + el.strokeWidth / 2;
+              const hit =
+                el.points.length === 1
+                  ? Math.hypot(tapCenter.x - el.points[0].x, tapCenter.y - el.points[0].y) <= r
+                  : el.points.some(
+                      (p, idx) =>
+                        idx < el.points.length - 1 &&
+                        distToSegment(tapCenter, p, el.points[idx + 1]) <= r
+                    );
+              if (hit) {
+                matchedIds.push(el.id);
+                break;
+              }
+            }
+          }
+        }
+
+        setSelectedIds(matchedIds);
+        setIsDrawingLasso(false);
+        setLassoPoints([]);
+      }
+    }
+
     if (isMouseDown && currentTool === 'pen' && currentPath.length > 1) {
       const newPathElement: PathElement = {
         id: 'path_' + Math.random().toString(36).substring(2, 9),
@@ -506,6 +919,18 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
 
   // Text element drag start or click handler
   const handleStartDragText = (e: React.PointerEvent, id: string, textX: number, textY: number) => {
+    if (currentTool === 'lasso') {
+      if (selectedIds.includes(id)) {
+        e.stopPropagation();
+        const world = screenToWorld(e.clientX, e.clientY);
+        setIsDraggingSelection(true);
+        setSelectionDragStart(world);
+        setSelectionDragDelta({ x: 0, y: 0 });
+      }
+      // If not selected yet, let pointerdown bubble to #canvas-viewport so lasso can start anywhere
+      return;
+    }
+
     e.stopPropagation();
 
     if (currentTool === 'connect') {
@@ -575,20 +1000,14 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   // Get cursor style according to tool
   const getCursorClass = () => {
     if (isPanning || isSpacePressed) return 'cursor-grab active:cursor-grabbing';
+    if (isDraggingSelection) return 'cursor-grabbing';
     if (currentTool === 'move') return 'cursor-default';
+    if (currentTool === 'lasso') return 'cursor-crosshair';
     if (currentTool === 'connect') return 'cursor-pointer';
     if (currentTool === 'pen') return 'cursor-crosshair';
     if (currentTool === 'text') return 'cursor-text';
     if (currentTool === 'eraser') return 'cursor-cell';
     return 'cursor-default';
-  };
-
-  // Helper: get rectangle geometry for a text element
-  const getCardRect = (el: TextElement) => {
-    const measured = cardSizes[el.id];
-    const width = measured?.width || el.width || 260;
-    const height = measured?.height || el.height || 110;
-    return { x: el.x, y: el.y, width, height, cx: el.x + width / 2, cy: el.y + height / 2 };
   };
 
   // Helper: compute intersection point on card border towards target point
@@ -688,8 +1107,16 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             const toEl = elements.find((e) => e.id === conn.toId && e.type === 'text') as TextElement | undefined;
             if (!fromEl || !toEl) return null;
 
-            const r1 = getCardRect(fromEl);
-            const r2 = getCardRect(toEl);
+            const fromDelta =
+              isDraggingSelection && selectedIds.includes(fromEl.id)
+                ? selectionDragDelta
+                : { x: 0, y: 0 };
+            const toDelta =
+              isDraggingSelection && selectedIds.includes(toEl.id)
+                ? selectionDragDelta
+                : { x: 0, y: 0 };
+            const r1 = getCardRect(fromEl, fromDelta);
+            const r2 = getCardRect(toEl, toDelta);
             const p1 = getEdgeAnchor(r1, { x: r2.cx, y: r2.cy });
             const p2 = getEdgeAnchor(r2, { x: r1.cx, y: r1.cy });
 
@@ -848,6 +1275,9 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                 (c.toId === selectedConnectNoteId && c.fromId === el.id)
             );
           const hasConnection = connections.some((c) => c.fromId === el.id || c.toId === el.id);
+          const isLassoSelected = currentTool === 'lasso' && selectedIds.includes(el.id);
+          const cardDx = isDraggingSelection && isLassoSelected ? selectionDragDelta.x : 0;
+          const cardDy = isDraggingSelection && isLassoSelected ? selectionDragDelta.y : 0;
 
           return (
             <div
@@ -857,8 +1287,12 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
               }}
               data-element-id={el.id}
               id={`text-element-${el.id}`}
-              className={`absolute pointer-events-auto group rounded-xl p-3 shadow-md border transition-all touch-none z-10 ${
-                isSelectedForConnect
+              className={`absolute pointer-events-auto group rounded-xl p-3 shadow-md border touch-none z-10 ${
+                isDraggingSelection && isLassoSelected ? '' : 'transition-all'
+              } ${
+                isLassoSelected
+                  ? 'ring-4 ring-indigo-500 border-indigo-500 shadow-xl shadow-indigo-500/25 cursor-move'
+                  : isSelectedForConnect
                   ? 'ring-4 ring-indigo-500 border-indigo-500 shadow-xl shadow-indigo-500/25 scale-[1.02]'
                   : isHoveredTarget
                   ? isAlreadyConnectedToSelected
@@ -870,11 +1304,13 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                   ? 'cursor-move hover:shadow-xl hover:border-indigo-400'
                   : currentTool === 'eraser'
                   ? 'hover:ring-2 hover:ring-rose-500 cursor-pointer'
+                  : currentTool === 'lasso'
+                  ? 'cursor-crosshair'
                   : ''
               }`}
               style={{
-                left: `${el.x}px`,
-                top: `${el.y}px`,
+                left: `${el.x + cardDx}px`,
+                top: `${el.y + cardDy}px`,
                 width: el.width ? `${el.width}px` : '260px',
                 backgroundColor: el.bgColor || '#fef08a',
                 borderColor: el.bgColor === '#ffffff' ? '#e2e8f0' : 'rgba(0,0,0,0.08)',
@@ -1010,6 +1446,81 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             </div>
           );
         })}
+
+        {/* Lasso Selection Bounding Box & Action Controls */}
+        {currentTool === 'lasso' && selectionBounds && selectedIds.length > 0 && (
+          <div
+            id="lasso-selection-box"
+            className="absolute pointer-events-none z-20 rounded-xl border-2 border-dashed border-indigo-500 bg-indigo-500/[0.04]"
+            style={{
+              left: `${selectionBounds.x}px`,
+              top: `${selectionBounds.y}px`,
+              width: `${selectionBounds.width}px`,
+              height: `${selectionBounds.height}px`,
+            }}
+          >
+            {/* Corner Handles */}
+            <span className="absolute -top-1 -left-1 w-2.5 h-2.5 rounded-sm bg-white border-2 border-indigo-500" />
+            <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-sm bg-white border-2 border-indigo-500" />
+            <span className="absolute -bottom-1 -left-1 w-2.5 h-2.5 rounded-sm bg-white border-2 border-indigo-500" />
+            <span className="absolute -bottom-1 -right-1 w-2.5 h-2.5 rounded-sm bg-white border-2 border-indigo-500" />
+
+            {/* Floating Action Bar Above Selection */}
+            <div
+              className="absolute left-0 pointer-events-auto flex items-center gap-1 bg-slate-900/95 text-slate-100 px-2 py-1 rounded-xl shadow-xl border border-indigo-500/60 backdrop-blur-md whitespace-nowrap"
+              style={{
+                top: `${-10 / camera.zoom}px`,
+                transform: `translateY(-100%) scale(${1 / camera.zoom})`,
+                transformOrigin: 'top left',
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              <span className="text-[11px] font-bold text-indigo-300 px-1.5 flex items-center gap-1">
+                <Move className="w-3 h-3" />
+                {selectedIds.length}개 선택
+              </span>
+              <div className="w-px h-4 bg-slate-700" />
+              <button
+                type="button"
+                id="lasso-duplicate-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleDuplicateSelected();
+                }}
+                className="px-2 py-1 rounded-lg hover:bg-indigo-600/30 text-indigo-200 hover:text-white text-[11px] font-semibold flex items-center gap-1 transition-colors"
+                title="선택 항목 복제 (Ctrl+D)"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>복제</span>
+              </button>
+              <button
+                type="button"
+                id="lasso-delete-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleDeleteSelected();
+                }}
+                className="px-2 py-1 rounded-lg hover:bg-rose-600/30 text-rose-300 hover:text-rose-200 text-[11px] font-semibold flex items-center gap-1 transition-colors"
+                title="선택 항목 삭제 (Delete)"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>삭제</span>
+              </button>
+              <button
+                type="button"
+                id="lasso-clear-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setSelectedIds([]);
+                }}
+                className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition-colors"
+                title="선택 해제 (Esc)"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Remote Collaborator Live Mouse Cursors */}
         {remoteCursors.map((cursor) => {

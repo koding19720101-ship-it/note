@@ -1,4 +1,4 @@
-export type ToolType = 'move' | 'pen' | 'text' | 'eraser' | 'connect';
+export type ToolType = 'move' | 'lasso' | 'pen' | 'text' | 'eraser' | 'connect';
 
 export interface Point {
   x: number;
