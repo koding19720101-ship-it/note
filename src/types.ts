@@ -24,6 +24,7 @@ export interface TextElement {
   bgColor?: string; // Light sticky note background or transparent
   width?: number;
   height?: number;
+  rotation?: number;
 }
 
 export interface NoteConnection {

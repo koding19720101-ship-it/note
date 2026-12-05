@@ -147,7 +147,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
               ? 'bg-indigo-600 text-white shadow-md shadow-indigo-900/40 ring-2 ring-indigo-400'
               : 'hover:bg-slate-800 text-slate-300 hover:text-white'
           }`}
-          title="올가미 툴 (원하는 영역을 감싸 선택·이동·복제·삭제)"
+          title="올가미 툴 (영역 선택 · 이동 · 크기/모양 조절 · 회전 · Ctrl+C/V 복사·붙여넣기)"
         >
           <LassoSelect className="w-4 h-4" />
           <span className="hidden sm:inline">올가미</span>
@@ -463,7 +463,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
           <LassoSelect className="w-4 h-4 text-indigo-400 flex-shrink-0" />
           <span className="text-slate-200 font-medium whitespace-nowrap">
             원하는 드로잉과 메모를 올가미로 감싸 선택하세요.{' '}
-            <span className="text-slate-400">(모서리·변 드래그로 모양/크기 조절 · 회전 · 좌우/상하 반전 · 복제 · Delete)</span>
+            <span className="text-slate-400">(크기 조절 · 자유/±90° 회전 · 좌우/상하 반전 · Ctrl+C/X/V 복사·붙여넣기 · Delete)</span>
           </span>
         </div>
       )}
