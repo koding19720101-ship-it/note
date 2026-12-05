@@ -17,6 +17,8 @@ interface InfiniteCanvasProps {
   eraserSize?: number;
   gridStyle: 'dots' | 'graph' | 'none';
   remoteCursors?: CollaboratorCursor[];
+  ownerUid?: string;
+  isSidebarOpen?: boolean;
   onPointerWorldMove?: (pos: Point) => void;
   onUpdateElements: (elements: CanvasElement[]) => void;
   onToggleConnection?: (fromId: string, toId: string) => void;
@@ -41,6 +43,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   eraserSize = 20,
   gridStyle,
   remoteCursors = [],
+  ownerUid,
+  isSidebarOpen = false,
   onPointerWorldMove,
   onUpdateElements,
   onToggleConnection,
@@ -112,8 +116,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     }
   }, [currentTool]);
 
-  // State to trigger canvas redraw on window/container resize
-  const [, setScreenSize] = useState({ width: window.innerWidth, height: window.innerHeight });
+  // State to track screen size for canvas redraw & off-screen collaborator cursor indicators
+  const [screenSize, setScreenSize] = useState({ width: window.innerWidth, height: window.innerHeight });
 
   useEffect(() => {
     const handleResize = () => {
@@ -1006,51 +1010,115 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         })}
 
         {/* Remote Collaborator Live Mouse Cursors */}
-        {remoteCursors.map((cursor) => (
-          <div
-            key={cursor.uid}
-            data-testid={`remote-cursor-${cursor.uid}`}
-            className="absolute pointer-events-none z-30"
-            style={{
-              left: `${cursor.x}px`,
-              top: `${cursor.y}px`,
-              transform: `scale(${1 / camera.zoom})`,
-              transformOrigin: '0 0',
-              transition: 'left 90ms linear, top 90ms linear',
-            }}
-          >
-            <svg
-              width="22"
-              height="22"
-              viewBox="0 0 24 24"
-              fill="none"
-              className="drop-shadow-md -translate-x-[2px] -translate-y-[2px]"
-            >
-              <path
-                d="M4 3L11.2 20.5L13.8 13.8L20.5 11.2L4 3Z"
-                fill={cursor.color}
-                stroke="#ffffff"
-                strokeWidth="2"
-                strokeLinejoin="round"
-              />
-            </svg>
+        {remoteCursors.map((cursor) => {
+          const isOwner = Boolean(ownerUid && cursor.uid === ownerUid);
+          const displayLabel = cursor.displayName || cursor.email.split('@')[0];
+          return (
             <div
-              className="ml-3.5 -mt-1 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-bold text-white shadow-lg whitespace-nowrap border border-white/30"
-              style={{ backgroundColor: cursor.color }}
+              key={cursor.uid}
+              data-testid={`remote-cursor-${cursor.uid}`}
+              className="absolute pointer-events-none z-30"
+              style={{
+                left: `${cursor.x}px`,
+                top: `${cursor.y}px`,
+                transform: `scale(${1 / camera.zoom})`,
+                transformOrigin: '0 0',
+                transition: 'left 90ms linear, top 90ms linear',
+              }}
             >
-              {cursor.photoURL && (
-                <img
-                  src={cursor.photoURL}
-                  alt={cursor.displayName}
-                  className="w-3.5 h-3.5 rounded-full object-cover border border-white/50"
-                  referrerPolicy="no-referrer"
+              <svg
+                width="22"
+                height="22"
+                viewBox="0 0 24 24"
+                fill="none"
+                className="drop-shadow-md -translate-x-[2px] -translate-y-[2px]"
+              >
+                <path
+                  d="M4 3L11.2 20.5L13.8 13.8L20.5 11.2L4 3Z"
+                  fill={cursor.color}
+                  stroke="#ffffff"
+                  strokeWidth="2"
+                  strokeLinejoin="round"
                 />
-              )}
-              <span>{cursor.displayName || cursor.email.split('@')[0]}</span>
+              </svg>
+              <div
+                className="ml-3.5 -mt-1 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-bold text-white shadow-lg whitespace-nowrap border border-white/30"
+                style={{ backgroundColor: cursor.color }}
+              >
+                {cursor.photoURL && (
+                  <img
+                    src={cursor.photoURL}
+                    alt={displayLabel}
+                    className="w-3.5 h-3.5 rounded-full object-cover border border-white/50"
+                    referrerPolicy="no-referrer"
+                  />
+                )}
+                <span>{displayLabel}</span>
+                {isOwner && (
+                  <span className="px-1 py-0.2 rounded bg-black/25 text-[9px] font-extrabold">
+                    소유자
+                  </span>
+                )}
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
+
+      {/* Off-screen Collaborator Cursor Edge Indicators (Click to jump to their cursor) */}
+      {remoteCursors.map((cursor) => {
+        const vw = screenSize.width || window.innerWidth;
+        const vh = screenSize.height || window.innerHeight;
+        const sx = cursor.x * camera.zoom + camera.x;
+        const sy = cursor.y * camera.zoom + camera.y;
+        const isOffScreen = sx < 16 || sx > vw - 16 || sy < 56 || sy > vh - 76;
+        if (!isOffScreen) return null;
+
+        const padLeft = isSidebarOpen && vw >= 1024 ? 380 : 76;
+        const padRight = 76;
+        const padTop = 70;
+        const padBottom = 88;
+        const clampedX = Math.max(padLeft, Math.min(vw - padRight, sx));
+        const clampedY = Math.max(padTop, Math.min(vh - padBottom, sy));
+        const angleDeg = (Math.atan2(sy - vh / 2, sx - vw / 2) * 180) / Math.PI;
+        const isOwner = Boolean(ownerUid && cursor.uid === ownerUid);
+        const displayLabel = cursor.displayName || cursor.email.split('@')[0];
+
+        return (
+          <button
+            key={`edge-${cursor.uid}`}
+            type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onUpdateCamera({
+                ...camera,
+                x: vw / 2 - cursor.x * camera.zoom,
+                y: vh / 2 - cursor.y * camera.zoom,
+              });
+            }}
+            style={{
+              left: `${clampedX}px`,
+              top: `${clampedY}px`,
+              transform: 'translate(-50%, -50%)',
+              backgroundColor: cursor.color,
+            }}
+            className="fixed z-20 px-2.5 py-1 rounded-lg text-[11px] font-bold text-white shadow-xl border border-white/40 flex items-center gap-1.5 hover:scale-105 active:scale-95 transition-transform cursor-pointer"
+            title={`${displayLabel}님 위치로 화면 이동`}
+          >
+            <span
+              className="inline-block text-[10px] leading-none"
+              style={{ transform: `rotate(${angleDeg}deg)` }}
+            >
+              ➜
+            </span>
+            <span className="truncate max-w-[110px]">
+              {displayLabel}
+              {isOwner ? ' (소유자)' : ''}
+            </span>
+          </button>
+        );
+      })}
     </div>
   );
 };

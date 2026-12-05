@@ -444,7 +444,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <h1 className="font-bold text-base tracking-tight text-white flex items-center gap-1.5">
               게임 기획 노트
             </h1>
-            <p className="text-[11px] text-slate-400 font-medium">무한 캔버스 기획 스케치북</p>
+            <p className="text-[11px] text-slate-400 font-medium">무한한 캔버스 기획 스케치북</p>
           </div>
         </div>
         <button
@@ -651,40 +651,50 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {user.provider === 'firebase' ? (
               <div className="space-y-2">
                 {/* If viewing someone else's shared note, show the Owner card + Leave button */}
-                {!isOwnerOfActive && activeProject && (
-                  <div className="flex items-center justify-between bg-slate-900/90 border border-indigo-500/40 p-2.5 rounded-xl">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div
-                        className="w-8 h-8 rounded-full text-white font-bold text-xs flex items-center justify-center flex-shrink-0"
-                        style={{ backgroundColor: getCollaboratorColor(activeProject.userId || 'owner') }}
+                {!isOwnerOfActive && activeProject && (() => {
+                  const isOwnerCursorActive = activeCursors.some(
+                    (cur) => cur.uid === activeProject.userId
+                  );
+                  return (
+                    <div className="flex items-center justify-between bg-slate-900/90 border border-indigo-500/40 p-2.5 rounded-xl">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div
+                          className="w-8 h-8 rounded-full text-white font-bold text-xs flex items-center justify-center flex-shrink-0"
+                          style={{ backgroundColor: getCollaboratorColor(activeProject.userId || 'owner') }}
+                        >
+                          {(activeProject.ownerName || activeProject.ownerEmail || 'O')[0].toUpperCase()}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-slate-100 truncate flex items-center gap-1.5">
+                            <span className="truncate">
+                              {activeProject.ownerName || activeProject.ownerEmail?.split('@')[0] || '노트 소유자'}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-600/30 text-[9px] font-bold text-indigo-300 flex-shrink-0">
+                              소유자
+                            </span>
+                            {isOwnerCursorActive && (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-600/20 border border-emerald-500/30 text-[9px] font-bold text-emerald-300 flex-shrink-0">
+                                작업 중
+                              </span>
+                            )}
+                          </p>
+                          <p className="text-[10px] text-slate-400 truncate">
+                            {activeProject.ownerEmail || '공유된 기획 노트'}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onLeaveSharedProject?.()}
+                        id="leave-shared-project-btn"
+                        className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-slate-800 rounded-lg transition-colors flex-shrink-0"
+                        title="공동 작업 노트 나가기"
                       >
-                        {(activeProject.ownerName || activeProject.ownerEmail || 'O')[0].toUpperCase()}
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-slate-100 truncate flex items-center gap-1.5">
-                          <span className="truncate">
-                            {activeProject.ownerName || activeProject.ownerEmail?.split('@')[0] || '노트 소유자'}
-                          </span>
-                          <span className="px-1.5 py-0.5 rounded bg-indigo-600/30 text-[9px] font-bold text-indigo-300 flex-shrink-0">
-                            소유자
-                          </span>
-                        </p>
-                        <p className="text-[10px] text-slate-400 truncate">
-                          {activeProject.ownerEmail || '공유된 기획 노트'}
-                        </p>
-                      </div>
+                        <LogOut className="w-4 h-4" />
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => onLeaveSharedProject?.()}
-                      id="leave-shared-project-btn"
-                      className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-slate-800 rounded-lg transition-colors flex-shrink-0"
-                      title="공동 작업 노트 나가기"
-                    >
-                      <LogOut className="w-4 h-4" />
-                    </button>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {/* Accepted Invited Collaborators */}
                 {acceptedCollaborators

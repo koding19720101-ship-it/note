@@ -122,7 +122,7 @@ print("MCP Call Result:", res.json())`;
                 </span>
               </h2>
               <p className="text-xs text-slate-400">
-                Claude Desktop, Cursor, Windsurf, Custom MCP AI Client와 무한 캔버스를 직접 연결합니다.
+                Claude Desktop, Cursor, Windsurf, Custom MCP AI Client와 무한한 캔버스를 직접 연결합니다.
               </p>
             </div>
           </div>

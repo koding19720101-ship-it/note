@@ -1,6 +1,6 @@
 {
   "name": "게임 기획 노트",
-  "description": "구글 계정 로그인과 자동 저장, 무한 캔버스(펜, 텍스트, 지우개, 이동), 제미나이 AI 어시스턴트를 갖춘 게임 기획 스케치북",
+  "description": "구글 계정 로그인과 자동 저장, 무한한 캔버스(펜, 텍스트, 지우개, 이동), 제미나이 AI 어시스턴트를 갖춘 게임 기획 스케치북",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

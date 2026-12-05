@@ -506,14 +506,17 @@ export const subscribeToProjectCursors = (
   myUid: string,
   onCursors: (cursors: CollaboratorCursor[]) => void
 ): (() => void) => {
-  const latestMap = new Map<string, CollaboratorCursor>();
+  const CURSOR_LIVE_MS = 60_000;
+  const INITIAL_MAX_AGE_MS = 5 * 60_000;
+  const latestMap = new Map<string, { cursor: CollaboratorCursor; seenAt: number }>();
+  let isInitialSnapshot = true;
 
   const emitActive = () => {
     const now = Date.now();
     const active: CollaboratorCursor[] = [];
-    latestMap.forEach((cursor) => {
-      if (cursor.uid !== myUid && now - cursor.updatedAt <= CURSOR_STALE_MS) {
-        active.push(cursor);
+    latestMap.forEach((entry) => {
+      if (entry.cursor.uid !== myUid && now - entry.seenAt <= CURSOR_LIVE_MS) {
+        active.push(entry.cursor);
       }
     });
     onCursors(active);
@@ -527,22 +530,62 @@ export const subscribeToProjectCursors = (
   const unsub = onSnapshot(
     cursorsQuery,
     (snapshot) => {
-      latestMap.clear();
-      snapshot.forEach((docSnap) => {
-        const d = docSnap.data();
-        if (typeof d.x === 'number' && typeof d.y === 'number') {
-          latestMap.set(docSnap.id, {
-            uid: d.uid || docSnap.id,
-            displayName: d.displayName || '공동 작업자',
-            email: d.email || '',
-            photoURL: d.photoURL ?? null,
-            x: d.x,
-            y: d.y,
-            color: d.color || getCollaboratorColor(d.uid || docSnap.id),
-            updatedAt: typeof d.updatedAt === 'number' ? d.updatedAt : Date.now(),
-          });
-        }
-      });
+      const now = Date.now();
+
+      if (isInitialSnapshot) {
+        isInitialSnapshot = false;
+        latestMap.clear();
+        snapshot.forEach((docSnap) => {
+          const d = docSnap.data();
+          const uid = d.uid || docSnap.id;
+          if (uid === myUid) return;
+          if (typeof d.x === 'number' && typeof d.y === 'number') {
+            const rawUpdatedAt = typeof d.updatedAt === 'number' ? d.updatedAt : now;
+            if (Math.abs(now - rawUpdatedAt) <= INITIAL_MAX_AGE_MS) {
+              latestMap.set(docSnap.id, {
+                cursor: {
+                  uid,
+                  displayName: d.displayName || '공동 작업자',
+                  email: d.email || '',
+                  photoURL: d.photoURL ?? null,
+                  x: d.x,
+                  y: d.y,
+                  color: d.color || getCollaboratorColor(uid),
+                  updatedAt: rawUpdatedAt,
+                },
+                seenAt: now,
+              });
+            }
+          }
+        });
+      } else {
+        snapshot.docChanges().forEach((change) => {
+          const docSnap = change.doc;
+          if (change.type === 'removed') {
+            latestMap.delete(docSnap.id);
+            return;
+          }
+          const d = docSnap.data();
+          const uid = d.uid || docSnap.id;
+          if (uid === myUid) return;
+          if (typeof d.x === 'number' && typeof d.y === 'number') {
+            latestMap.set(docSnap.id, {
+              cursor: {
+                uid,
+                displayName: d.displayName || '공동 작업자',
+                email: d.email || '',
+                photoURL: d.photoURL ?? null,
+                x: d.x,
+                y: d.y,
+                color: d.color || getCollaboratorColor(uid),
+                updatedAt: typeof d.updatedAt === 'number' ? d.updatedAt : now,
+              },
+              seenAt: now,
+            });
+          }
+        });
+      }
+
       emitActive();
     },
     () => {
@@ -552,7 +595,7 @@ export const subscribeToProjectCursors = (
     }
   );
 
-  const pruneInterval = window.setInterval(emitActive, 4000);
+  const pruneInterval = window.setInterval(emitActive, 5000);
 
   return () => {
     unsub();
@@ -567,12 +610,11 @@ export const publishCursorPosition = async (
   y: number
 ): Promise<void> => {
   if (user.provider !== 'firebase' || !user.email) return;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+
   const cursorRef = doc(db, 'projects', projectId, 'cursors', user.uid);
-  const displayName = (
-    user.displayName ||
-    user.email.split('@')[0] ||
-    '공동 작업자'
-  ).slice(0, 120);
+  const rawName = (user.displayName || user.email.split('@')[0] || '공동 작업자').trim();
+  const displayName = (rawName || '공동 작업자').slice(0, 120);
 
   try {
     await setDoc(cursorRef, {

@@ -447,23 +447,42 @@ function MainWorkspace() {
   useEffect(() => {
     const projectId = activeProject?.id;
     const uid = user?.uid;
-    if (!isActiveProjectCollaborative || !projectId || !uid) {
+    if (!isActiveProjectCollaborative || !projectId || !uid || !user) {
       setRemoteCursors([]);
       return;
     }
+
+    const publishPresence = () => {
+      if (document.visibilityState === 'hidden') return;
+      const proj = projectsRef.current.find((p) => p.id === projectId);
+      const cam = proj?.camera || { x: 0, y: 0, zoom: 1 };
+      const pos = lastCursorPosRef.current || {
+        x: (-cam.x + (window.innerWidth || 1200) / 2) / cam.zoom,
+        y: (-cam.y + (window.innerHeight || 800) / 2) / cam.zoom,
+      };
+      lastCursorPosRef.current = pos;
+      lastCursorSentAtRef.current = Date.now();
+      publishCursorPosition(projectId, user, pos.x, pos.y);
+    };
 
     const unsub = subscribeToProjectCursors(projectId, uid, (cursors) => {
       setRemoteCursors(cursors);
     });
 
+    publishPresence();
+    const heartbeatInterval = window.setInterval(publishPresence, 20_000);
+
     const handleBeforeUnload = () => {
       clearCursorPosition(projectId, uid);
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
+    window.addEventListener('pagehide', handleBeforeUnload);
 
     return () => {
       unsub();
+      window.clearInterval(heartbeatInterval);
       window.removeEventListener('beforeunload', handleBeforeUnload);
+      window.removeEventListener('pagehide', handleBeforeUnload);
       if (cursorTrailTimerRef.current) {
         clearTimeout(cursorTrailTimerRef.current);
         cursorTrailTimerRef.current = null;
@@ -1434,7 +1453,7 @@ function MainWorkspace() {
       />
 
       {/* Main Interactive Infinite Canvas */}
-      <main aria-label="게임 개발 기획 무한 캔버스" className="w-full h-full">
+      <main aria-label="게임 개발 기획 무한한 캔버스" className="w-full h-full">
         <InfiniteCanvas
           elements={activeProject.elements}
           connections={activeProject.connections || []}
@@ -1450,6 +1469,8 @@ function MainWorkspace() {
           eraserSize={eraserSize}
           gridStyle={gridStyle}
           remoteCursors={remoteCursors}
+          ownerUid={activeProject.userId}
+          isSidebarOpen={isSidebarOpen}
           onPointerWorldMove={handlePointerWorldMove}
           onUpdateElements={handleUpdateElements}
           onToggleConnection={handleToggleConnection}
