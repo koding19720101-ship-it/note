@@ -542,40 +542,91 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* Google User Auth Footer */}
-      <div className="p-3 border-t border-slate-800/80 bg-slate-950/80">
+      <div className="p-3 border-t border-slate-800/80 bg-slate-950/80 space-y-2">
         {user ? (
-          <div className="flex items-center justify-between bg-slate-900/90 border border-slate-800 p-2.5 rounded-xl">
-            <div className="flex items-center gap-2.5 min-w-0">
-              {user.photoURL ? (
-                <img 
-                  src={user.photoURL} 
-                  alt={user.displayName || 'Google User'} 
-                  className="w-8 h-8 rounded-full border border-slate-700 flex-shrink-0"
-                  referrerPolicy="no-referrer"
-                />
-              ) : (
-                <div className="w-8 h-8 rounded-full bg-indigo-600 text-white font-bold text-xs flex items-center justify-center flex-shrink-0">
-                  {(user.displayName || user.email || 'U')[0].toUpperCase()}
+          <>
+            <div className="flex items-center justify-between bg-slate-900/90 border border-slate-800 p-2.5 rounded-xl">
+              <div className="flex items-center gap-2.5 min-w-0">
+                {user.photoURL ? (
+                  <img 
+                    src={user.photoURL} 
+                    alt={user.displayName || 'Google User'} 
+                    className="w-8 h-8 rounded-full border border-slate-700 flex-shrink-0"
+                    referrerPolicy="no-referrer"
+                  />
+                ) : (
+                  <div className="w-8 h-8 rounded-full bg-indigo-600 text-white font-bold text-xs flex items-center justify-center flex-shrink-0">
+                    {(user.displayName || user.email || 'U')[0].toUpperCase()}
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-100 truncate">
+                    {user.displayName || user.email?.split('@')[0] || '사용자'}
+                  </p>
+                  <p className="text-[10px] text-slate-400 truncate">
+                    {user.email}
+                  </p>
                 </div>
-              )}
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-slate-100 truncate">
-                  {user.displayName || user.email?.split('@')[0] || '사용자'}
-                </p>
-                <p className="text-[10px] text-slate-400 truncate">
-                  {user.email}
-                </p>
+              </div>
+              <button
+                onClick={handleLogout}
+                id="google-logout-btn"
+                className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-slate-800 rounded-lg transition-colors flex-shrink-0"
+                title="로그아웃"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Collaborators Section */}
+            <div className="bg-slate-900/60 border border-slate-800 p-2.5 rounded-xl space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold text-slate-300 flex items-center gap-1.5">
+                  <UserIcon className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>공동 작업자 관리</span>
+                </span>
+              </div>
+              <div className="space-y-1.5">
+                <div className="flex gap-1.5">
+                  <input
+                    type="email"
+                    id="collaborator-email-input"
+                    placeholder="초대할 구글/이메일 입력..."
+                    className="w-full px-2.5 py-1 text-xs bg-slate-950 border border-slate-800 rounded-lg text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                    onKeyDown={async (e) => {
+                      if (e.key === 'Enter') {
+                        const input = e.currentTarget;
+                        const val = input.value.trim();
+                        if (val) {
+                          try {
+                            const event = new CustomEvent('add-collaborator', { detail: val });
+                            window.dispatchEvent(event);
+                            input.value = '';
+                          } catch (err: any) {
+                            alert(err?.message || '초대 실패');
+                          }
+                        }
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const input = document.getElementById('collaborator-email-input') as HTMLInputElement;
+                      if (input && input.value.trim()) {
+                        const event = new CustomEvent('add-collaborator', { detail: input.value.trim() });
+                        window.dispatchEvent(event);
+                        input.value = '';
+                      }
+                    }}
+                    className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold rounded-lg flex-shrink-0 transition-colors"
+                  >
+                    초대
+                  </button>
+                </div>
               </div>
             </div>
-            <button
-              onClick={handleLogout}
-              id="google-logout-btn"
-              className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-slate-800 rounded-lg transition-colors flex-shrink-0"
-              title="로그아웃"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
-          </div>
+          </>
         ) : (
           <div className="space-y-2.5">
             <button

@@ -177,3 +177,83 @@ export const deleteServerProject = async (projectId: string): Promise<void> => {
     throw new Error(data?.error || '프로젝트 삭제에 실패했습니다.');
   }
 };
+
+export interface CollaboratorCursor {
+  uid: string;
+  displayName: string;
+  email: string;
+  x: number;
+  y: number;
+  updatedAt: number;
+}
+
+export const fetchCollaborators = async (projectId: string): Promise<string[]> => {
+  const token = (window as any).__serverAuthToken || null; // Will support token getter if needed
+  // We can also retrieve token via internal helper or fetch directly
+  const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/collaborators`, {
+    method: 'GET',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(() => {
+        try {
+          return requireAuthHeader();
+        } catch {
+          return {};
+        }
+      })(),
+    },
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok) return [];
+  return Array.isArray(data?.collaborators) ? data.collaborators : [];
+};
+
+export const addCollaborator = async (projectId: string, email: string): Promise<string[]> => {
+  const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/collaborators`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...requireAuthHeader(),
+    },
+    body: JSON.stringify({ email }),
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok) {
+    throw new Error(data?.error || '공동 작업자 초대 실패');
+  }
+  return Array.isArray(data?.collaborators) ? data.collaborators : [];
+};
+
+export const removeCollaborator = async (projectId: string, email: string): Promise<string[]> => {
+  const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/collaborators`, {
+    method: 'DELETE',
+    headers: {
+      'Content-Type': 'application/json',
+      ...requireAuthHeader(),
+    },
+    body: JSON.stringify({ email }),
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok) {
+    throw new Error(data?.error || '공동 작업자 삭제 실패');
+  }
+  return Array.isArray(data?.collaborators) ? data.collaborators : [];
+};
+
+export const sendCursorPosition = async (projectId: string, x: number, y: number): Promise<CollaboratorCursor[]> => {
+  try {
+    const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/cursor`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...requireAuthHeader(),
+      },
+      body: JSON.stringify({ x, y }),
+    });
+    const data = await parseJsonSafe(res);
+    if (!res.ok) return [];
+    return Array.isArray(data?.cursors) ? data.cursors : [];
+  } catch {
+    return [];
+  }
+};

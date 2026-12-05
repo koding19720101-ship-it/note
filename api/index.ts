@@ -592,7 +592,7 @@ ${userPrompt}
       if (errStr.includes("RESOURCE_EXHAUSTED") || errStr.includes("429") || errStr.includes("Quota exceeded") || errStr.includes("quota")) {
         if (isUsingCustomKey) {
           return res.json({
-            error: "⚠️ 입력하신 개인 API 키의 분당 요청 한도(429 Rate Limit)에 도달했습니다.\n\n• 약 30초~1분 정도 기다리신 후 [다시 시도]를 눌러주세요.\n• 또는 다른 AI 엔진(Claude, OpenAI, Antigravity 등)으로 전환하여 연속 질문이 가능합니다.",
+            error: "⚠️ 입력하신 개인 API 키의 분당 요청 한도(429 Rate Limit)에 도달했습니다.\n\n• 약 30초~1분 정도 기다리신 후 [다시 시도]를 눌러주세요.\n• 또는 다른 AI 엔진(Claude, OpenAI, Custom Agent 등)으로 전환하여 연속 질문이 가능합니다.",
           });
         }
         return res.json({
@@ -1326,6 +1326,116 @@ ${userPrompt}
       return res.json({ ok: true });
     } catch {
       return res.status(500).json({ error: "프로젝트 삭제에 실패했습니다." });
+    }
+  });
+
+  // =================================================================
+  // Real-time Collaboration & Live Cursors
+  // =================================================================
+  interface CursorRecord {
+    projectId: string;
+    uid: string;
+    displayName: string;
+    email: string;
+    x: number;
+    y: number;
+    updatedAt: number;
+  }
+
+  const projectCollaborators = new Map<string, Set<string>>(); // projectId -> Set<email>
+  const liveCursors = new Map<string, Map<string, CursorRecord>>(); // projectId -> Map<uid, CursorRecord>
+
+  app.get("/api/projects/:id/collaborators", requireServerAuth, async (req, res) => {
+    try {
+      const authUser = (req as express.Request & { authUser: StoredUser }).authUser;
+      const projectId = req.params.id;
+      const owner = await storeOps.getProjectOwner(projectId);
+      if (!owner || (owner !== authUser.uid && !(projectCollaborators.get(projectId)?.has(authUser.email)))) {
+        return res.status(403).json({ error: "접근 권한이 없습니다." });
+      }
+      const emails = Array.from(projectCollaborators.get(projectId) || []);
+      return res.json({ collaborators: emails });
+    } catch {
+      return res.status(500).json({ error: "공동 작업자 목록을 불러오지 못했습니다." });
+    }
+  });
+
+  app.post("/api/projects/:id/collaborators", requireServerAuth, async (req, res) => {
+    try {
+      const authUser = (req as express.Request & { authUser: StoredUser }).authUser;
+      const projectId = req.params.id;
+      const owner = await storeOps.getProjectOwner(projectId);
+      if (!owner || owner !== authUser.uid) {
+        return res.status(403).json({ error: "프로젝트 소유자만 공동 작업자를 초대할 수 있습니다." });
+      }
+      const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+      if (!email || !EMAIL_REGEX.test(email)) {
+        return res.status(400).json({ error: "유효한 이메일 주소를 입력해 주세요." });
+      }
+      if (email === authUser.email) {
+        return res.status(400).json({ error: "자기 자신은 초대할 수 없습니다." });
+      }
+
+      if (!projectCollaborators.has(projectId)) {
+        projectCollaborators.set(projectId, new Set());
+      }
+      projectCollaborators.get(projectId)?.add(email);
+      return res.json({ ok: true, collaborators: Array.from(projectCollaborators.get(projectId) || []) });
+    } catch {
+      return res.status(500).json({ error: "공동 작업자 초대 중 오류가 발생했습니다." });
+    }
+  });
+
+  app.delete("/api/projects/:id/collaborators", requireServerAuth, async (req, res) => {
+    try {
+      const authUser = (req as express.Request & { authUser: StoredUser }).authUser;
+      const projectId = req.params.id;
+      const owner = await storeOps.getProjectOwner(projectId);
+      if (!owner || owner !== authUser.uid) {
+        return res.status(403).json({ error: "프로젝트 소유자만 공동 작업자를 삭제할 수 있습니다." });
+      }
+      const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+      projectCollaborators.get(projectId)?.delete(email);
+      return res.json({ ok: true, collaborators: Array.from(projectCollaborators.get(projectId) || []) });
+    } catch {
+      return res.status(500).json({ error: "공동 작업자 삭제 중 오류가 발생했습니다." });
+    }
+  });
+
+  app.post("/api/projects/:id/cursor", requireServerAuth, async (req, res) => {
+    try {
+      const authUser = (req as express.Request & { authUser: StoredUser }).authUser;
+      const projectId = req.params.id;
+      const { x, y } = req.body || {};
+      if (typeof x !== "number" || typeof y !== "number") {
+        return res.status(400).json({ error: "Invalid cursor coordinates" });
+      }
+
+      if (!liveCursors.has(projectId)) {
+        liveCursors.set(projectId, new Map());
+      }
+      const projCursors = liveCursors.get(projectId)!;
+      projCursors.set(authUser.uid, {
+        projectId,
+        uid: authUser.uid,
+        displayName: authUser.displayName,
+        email: authUser.email,
+        x,
+        y,
+        updatedAt: Date.now(),
+      });
+
+      const now = Date.now();
+      for (const [uId, cRecord] of projCursors.entries()) {
+        if (now - cRecord.updatedAt > 10000) {
+          projCursors.delete(uId);
+        }
+      }
+
+      const activeCursors = Array.from(projCursors.values()).filter((c) => c.uid !== authUser.uid);
+      return res.json({ cursors: activeCursors });
+    } catch {
+      return res.status(500).json({ error: "Cursor sync error" });
     }
   });
 
