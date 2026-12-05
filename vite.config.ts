@@ -8,11 +8,21 @@ function forceTitlePlugin() {
     name: 'force-title-plugin',
     transformIndexHtml(html: string) {
       const TARGET_TITLE = '게임 개발 기획 노트';
-      if (html.includes('<title>')) {
-        return html.replace(/<title>.*?<\/title>/gi, `<title>${TARGET_TITLE}</title>`);
-      } else {
-        return html.replace('</head>', `  <title>${TARGET_TITLE}</title>\n</head>`);
+      let result = html.includes('<title>')
+        ? html.replace(/<title>.*?<\/title>/gi, `<title>${TARGET_TITLE}</title>`)
+        : html.replace('</head>', `  <title>${TARGET_TITLE}</title>\n</head>`);
+
+      const appUrl = (process.env.APP_URL || '').replace(/\/+$/, '');
+      if (appUrl) {
+        result = result
+          .replace('<link rel="canonical" href="/" />', `<link rel="canonical" href="${appUrl}/" />`)
+          .replace('<meta property="og:url" content="/" />', `<meta property="og:url" content="${appUrl}/" />`)
+          .replace('<meta property="og:image" content="/og-image.jpg" />', `<meta property="og:image" content="${appUrl}/og-image.jpg" />`)
+          .replace('<meta name="twitter:image" content="/og-image.jpg" />', `<meta name="twitter:image" content="${appUrl}/og-image.jpg" />`)
+          .replace('"image": "/og-image.jpg"', `"image": "${appUrl}/og-image.jpg"`);
       }
+
+      return result;
     },
   };
 }

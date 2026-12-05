@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /*?auth_bridge=
+
+Sitemap: /sitemap.xml

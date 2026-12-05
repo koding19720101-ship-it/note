@@ -5,13 +5,92 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>게임 개발 기획 노트</title>
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%234f46e5'/%3E%3Cpath d='M19 25h26a9 9 0 0 1 8.8 10.9l-2 9A6 6 0 0 1 46 49a5.8 5.8 0 0 1-4.8-2.4l-2.6-3.6H25.4l-2.6 3.6A5.8 5.8 0 0 1 18 49a6 6 0 0 1-5.8-4.1l-2-9A9 9 0 0 1 19 25z' fill='%23fff'/%3E%3Ccircle cx='43' cy='33' r='2.2' fill='%234f46e5'/%3E%3Ccircle cx='47' cy='37' r='2.2' fill='%234f46e5'/%3E%3Cpath d='M21 31v8M17 35h8' stroke='%234f46e5' stroke-width='2.6' stroke-linecap='round'/%3E%3C/svg%3E" />
-    <meta name="description" content="구글 계정 및 이메일 로그인과 자동 저장, 무한 캔버스(펜, 텍스트, 지우개, 이동)를 갖춘 게임 개발 기획 스케치북" />
-    <meta property="og:title" content="게임 개발 기획 노트" />
-    <meta property="og:description" content="구글 계정 및 이메일 로그인과 자동 저장, 무한 캔버스(펜, 텍스트, 지우개, 이동)를 갖춘 게임 개발 기획 스케치북" />
+
+    <!-- Primary SEO Meta Tags -->
+    <meta
+      name="description"
+      content="무한 캔버스 위에서 게임 시스템과 아이디어를 자유롭게 스케치하세요. 펜 드로잉, 메모 카드 연결, 구글 계정 실시간 협업 및 라이브 커서, HTML·SVG 내보내기를 지원합니다."
+    />
+    <meta
+      name="keywords"
+      content="게임 기획, 게임 개발 기획 노트, 무한 캔버스, 게임 디자인 문서, GDD, 실시간 협업 화이트보드, 노드 연결, 게임 스케치북"
+    />
+    <meta name="author" content="게임 개발 기획 노트" />
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
+    <meta name="theme-color" content="#0f172a" />
+    <link rel="canonical" href="/" />
+
+    <!-- OpenGraph Social Share Card -->
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="ko_KR" />
+    <meta property="og:site_name" content="게임 개발 기획 노트" />
+    <meta property="og:title" content="게임 개발 기획 노트 – 무한 캔버스 실시간 협업 스케치북" />
+    <meta
+      property="og:description"
+      content="무한 캔버스 위에서 게임 시스템과 아이디어를 자유롭게 스케치하세요. 펜 드로잉, 메모 카드 연결, 구글 계정 실시간 협업 및 라이브 커서, HTML·SVG 내보내기를 지원합니다."
+    />
+    <meta property="og:url" content="/" />
+    <meta property="og:image" content="/og-image.jpg" />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:width" content="1376" />
+    <meta property="og:image:height" content="768" />
+    <meta property="og:image:alt" content="게임 개발 기획 노트 무한 캔버스 및 실시간 협업 화면" />
+
+    <!-- Twitter / X Social Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="게임 개발 기획 노트 – 무한 캔버스 실시간 협업 스케치북" />
+    <meta
+      name="twitter:description"
+      content="무한 캔버스 위에서 게임 시스템과 아이디어를 자유롭게 스케치하세요. 펜 드로잉, 메모 카드 연결, 구글 계정 실시간 협업 및 라이브 커서, HTML·SVG 내보내기를 지원합니다."
+    />
+    <meta name="twitter:image" content="/og-image.jpg" />
+    <meta name="twitter:image:alt" content="게임 개발 기획 노트 무한 캔버스 및 실시간 협업 화면" />
+
+    <!-- Schema.org Structured Data (JSON-LD) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "게임 개발 기획 노트",
+        "alternateName": "게임 기획 노트",
+        "applicationCategory": "DesignApplication",
+        "operatingSystem": "All",
+        "inLanguage": "ko",
+        "browserRequirements": "Requires JavaScript. Requires HTML5 Canvas.",
+        "description": "무한 캔버스 위에서 게임 시스템과 아이디어를 자유롭게 스케치하세요. 펜 드로잉, 메모 카드 연결, 구글 계정 실시간 협업 및 라이브 커서, HTML·SVG 내보내기를 지원합니다.",
+        "image": "/og-image.jpg",
+        "featureList": [
+          "무한 캔버스 이동 및 확대/축소",
+          "펜 드로잉 및 지우개 도구",
+          "스티커 메모 카드 및 텍스트 노드 연결",
+          "구글 계정 이메일 공동 작업자 초대 및 실시간 마우스 커서 공유",
+          "HTML 및 SVG 벡터 이미지 내보내기",
+          "MCP 서버 컨텍스트 연동"
+        ],
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "KRW"
+        }
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>
+    <noscript>
+      <main>
+        <h1>게임 개발 기획 노트 – 무한 캔버스 실시간 협업 스케치북</h1>
+        <p>
+          무한 캔버스 위에서 게임 시스템과 레벨 구조를 자유롭게 스케치하고 팀원과 실시간으로 협업할 수 있는 웹 기반 게임 기획 노트입니다.
+        </p>
+        <ul>
+          <li>무한 캔버스 팬·줌 및 펜 드로잉, 부분/획 단위 지우개</li>
+          <li>스티커 메모 카드 작성 및 베지어 연결선 기반 노드 연결</li>
+          <li>구글 계정 이메일 초대, 상단 초대 알림 수락, 실시간 공동 작업자 마우스 커서 표시</li>
+          <li>HTML 문서 및 SVG 벡터 파일 내보내기 지원</li>
+        </ul>
+      </main>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-

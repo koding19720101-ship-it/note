@@ -104,6 +104,50 @@ export default function App() {
   const isAuthBridgeMode = searchParams?.get('auth_bridge') === '1';
   const authBridgeSessionId = searchParams?.get('session') || '';
 
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const canonicalUrl = `${window.location.origin}${window.location.pathname}`;
+    const ogImageUrl = `${window.location.origin}/og-image.jpg`;
+
+    const setMetaContent = (selector: string, attrName: string, attrVal: string, content: string) => {
+      let el = document.head.querySelector(selector) as HTMLMetaElement | null;
+      if (!el) {
+        el = document.createElement('meta');
+        el.setAttribute(attrName, attrVal);
+        document.head.appendChild(el);
+      }
+      el.setAttribute('content', content);
+    };
+
+    let canonicalLink = document.head.querySelector('link[rel="canonical"]') as HTMLLinkElement | null;
+    if (!canonicalLink) {
+      canonicalLink = document.createElement('link');
+      canonicalLink.setAttribute('rel', 'canonical');
+      document.head.appendChild(canonicalLink);
+    }
+    canonicalLink.setAttribute('href', canonicalUrl);
+
+    setMetaContent('meta[property="og:url"]', 'property', 'og:url', canonicalUrl);
+    setMetaContent('meta[property="og:image"]', 'property', 'og:image', ogImageUrl);
+    setMetaContent('meta[name="twitter:image"]', 'name', 'twitter:image', ogImageUrl);
+    setMetaContent(
+      'meta[name="robots"]',
+      'name',
+      'robots',
+      isAuthBridgeMode ? 'noindex, nofollow' : 'index, follow, max-image-preview:large, max-snippet:-1'
+    );
+
+    const ldScript = document.head.querySelector('script[type="application/ld+json"]');
+    if (ldScript?.textContent) {
+      try {
+        const parsed = JSON.parse(ldScript.textContent);
+        parsed.url = canonicalUrl;
+        parsed.image = ogImageUrl;
+        ldScript.textContent = JSON.stringify(parsed);
+      } catch {}
+    }
+  }, [isAuthBridgeMode]);
+
   if (isAuthBridgeMode) {
     return <AuthBridgePage sessionId={authBridgeSessionId} />;
   }
@@ -1390,29 +1434,31 @@ function MainWorkspace() {
       />
 
       {/* Main Interactive Infinite Canvas */}
-      <InfiniteCanvas
-        elements={activeProject.elements}
-        connections={activeProject.connections || []}
-        camera={activeProject.camera}
-        currentTool={currentTool}
-        onSelectTool={setCurrentTool}
-        strokeColor={strokeColor}
-        strokeWidth={strokeWidth}
-        fontSize={fontSize}
-        textColor={textColor}
-        textBgColor={textBgColor}
-        eraserMode={eraserMode}
-        eraserSize={eraserSize}
-        gridStyle={gridStyle}
-        remoteCursors={remoteCursors}
-        onPointerWorldMove={handlePointerWorldMove}
-        onUpdateElements={handleUpdateElements}
-        onToggleConnection={handleToggleConnection}
-        onDeleteConnection={handleDeleteConnection}
-        onFocusConnection={(connId) => handleFocusConnection(connId)}
-        onFocusNoteConnections={handleFocusNoteConnections}
-        onUpdateCamera={handleUpdateCamera}
-      />
+      <main aria-label="게임 개발 기획 무한 캔버스" className="w-full h-full">
+        <InfiniteCanvas
+          elements={activeProject.elements}
+          connections={activeProject.connections || []}
+          camera={activeProject.camera}
+          currentTool={currentTool}
+          onSelectTool={setCurrentTool}
+          strokeColor={strokeColor}
+          strokeWidth={strokeWidth}
+          fontSize={fontSize}
+          textColor={textColor}
+          textBgColor={textBgColor}
+          eraserMode={eraserMode}
+          eraserSize={eraserSize}
+          gridStyle={gridStyle}
+          remoteCursors={remoteCursors}
+          onPointerWorldMove={handlePointerWorldMove}
+          onUpdateElements={handleUpdateElements}
+          onToggleConnection={handleToggleConnection}
+          onDeleteConnection={handleDeleteConnection}
+          onFocusConnection={(connId) => handleFocusConnection(connId)}
+          onFocusNoteConnections={handleFocusNoteConnections}
+          onUpdateCamera={handleUpdateCamera}
+        />
+      </main>
 
       {/* MCP Server Integration Modal */}
       <MCPModal
